@@ -1,0 +1,81 @@
+# TkmViewer (Rust + egui)
+
+A rewrite of TkmViewer in Rust with [egui](https://github.com/emilk/egui).
+Instead of only opening TkmReader SQLite files, it connects to a
+[TaskMonitor](https://gitlab.com/taskmonitor/taskmonitor) device over TCP,
+shows its data live in htop/btop-style views, and records every connection as
+a session in a SQLite file that uses the same schema TkmReader writes.
+
+## Features
+
+- **Live mode over TCP.** Speaks TaskMonitor's protobuf protocol directly
+  (Descriptor, CreateSession, lane polling, KeepAlive). Each connection is a
+  new session; auto-reconnect starts a new one, as TkmReader does.
+- **Device-driven polling.** Lane intervals, the sources in each lane and the
+  keep-alive come from the device's `SessionInfo` reply (taskmonitor.conf on
+  the target). Nothing is hard-coded; the silence timeout is derived from the
+  longest lane.
+- **Recording.** Samples are written in batches (about once a second, bound
+  parameters, one transaction) to `tkmDevices`, `tkmSessions` and the 11 data
+  tables, with `CREATE TABLE` statements copied verbatim from TkmReader.
+- **Views** (keys 1 to 6):
+  - *Overview*: CPU total and per core, memory and swap, PSI pressure, top
+    processes, disk busy and process events.
+  - *Processes*: sortable, filterable process table with tree mode and a
+    detail pane (CPU and memory history, taskstats accounting).
+  - *Contexts*: per-container or per-cgroup totals with history.
+  - *Memory*: meminfo breakdown, VM paging rates, all vmstat counters, buddy info.
+  - *Disks & Net*: per-disk busy % and ops/s, wireless link quality.
+  - *Sessions*: sessions in the database; open one to browse it with the same
+    views, or delete it. Databases recorded by `tkmreader` open here too.
+- Time axis can use device system time, device monotonic time or host receive
+  time; plot window from 1 min to the whole session.
+
+## Build and run
+
+Needs Rust (edition 2024) and `protoc` on `PATH` (`brew install protobuf`,
+`apt install protobuf-compiler`).
+
+```bash
+cargo run --release -- board@192.168.1.10:3357
+```
+
+Without an argument the app opens the connect dialog. `--db FILE` picks the
+database; the default is `tkmviewer/tkmviewer.db` in the platform data folder.
+
+### Trying it without a device
+
+```bash
+cargo run --example mock_device -- --fast-ms 1000 --pace-ms 2000 --slow-ms 5000
+cargo run --release -- demo@127.0.0.1:3357
+```
+
+`mock_device` answers the protocol with synthetic data. `headless_record`
+connects without the GUI, records for N seconds and prints a summary:
+
+```bash
+cargo run --example headless_record -- 127.0.0.1:3357 10 out.db
+```
+
+## Layout
+
+| Module | Job |
+| --- | --- |
+| `proto` | prost types from the vendored LibTaskMonitor 1.1.3 `.proto` files |
+| `wire` | frame codec (`varint32 N`, body, padding to `N + 8`) and `Any` packing |
+| `client` | TCP session state machine on its own thread |
+| `store` | SQLite recorder thread and reader (TkmReader schema) |
+| `model` | bounded time series, rates from cumulative counters, latest snapshots |
+| `ui` | eframe app and the six views |
+
+Network and SQLite run on background threads; the UI drains a channel and is
+repainted when a sample lands.
+
+## Status and limits
+
+- Tested against `mock_device` and against a small server built on the real
+  LibTaskMonitor `EnvelopeReader`/`EnvelopeWriter`; not yet against a running
+  TaskMonitor on a target.
+- UDP push mode and the TkmCollector control protocol are not implemented.
+- `TKMVIEWER_SNAPSHOT_DIR=dir` makes the app visit every tab, save a PPM
+  screenshot of each and quit (used for UI checks).

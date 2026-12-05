@@ -1,0 +1,109 @@
+//! Per-disk I/O rates and wireless link quality.
+
+use egui::{RichText, Ui};
+
+use super::widgets::{self as w, PlotWindow, Series, color, panel, time_plot};
+use crate::model::Model;
+
+pub fn show(ui: &mut Ui, m: &Model, win: PlotWindow) {
+    egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+        // Busiest disks first in the charts.
+        let mut disks: Vec<_> = m.disks.iter().collect();
+        disks.sort_by(|a, b| {
+            (b.1.latest.io_spent_ms, b.1.latest.reads_completed + b.1.latest.writes_completed)
+                .cmp(&(a.1.latest.io_spent_ms, a.1.latest.reads_completed + a.1.latest.writes_completed))
+        });
+        let top: Vec<_> = disks.iter().take(6).collect();
+        ui.columns(2, |c| {
+            panel(&mut c[0], "Disk busy %", |ui| {
+                let s = top
+                    .iter()
+                    .enumerate()
+                    .map(|(i, (n, d))| Series::new(n.as_str(), color::SERIES[i % 8], d.busy.points(win.src, win.from)))
+                    .collect();
+                time_plot(ui, "disk_busy", 200.0, win, Some(100.0), "%", s);
+            });
+            panel(&mut c[1], "Disk operations per second (reads + writes)", |ui| {
+                let mut s = Vec::new();
+                for (i, (n, d)) in top.iter().enumerate() {
+                    s.push(Series::new(n.as_str(), color::SERIES[i % 8], d.reads.points(win.src, win.from)));
+                    let mut wr = Series::new(n.as_str(), color::SERIES[i % 8], d.writes.points(win.src, win.from));
+                    wr.fill = true;
+                    s.push(wr);
+                }
+                time_plot(ui, "disk_ops", 200.0, win, None, "/s", s);
+            });
+        });
+        ui.add_space(6.0);
+        panel(ui, "Block devices", |ui| {
+            if disks.is_empty() {
+                ui.label(RichText::new("No disk statistics yet.").color(color::DIM));
+                return;
+            }
+            egui::Grid::new("disks").num_columns(10).striped(true).spacing([18.0, 3.0]).show(ui, |ui| {
+                for h in ["Device", "Major:Minor", "Busy", "Reads/s", "Writes/s", "In flight", "Reads", "Writes", "Read ms", "Write ms"] {
+                    ui.label(RichText::new(h).strong().color(color::DIM));
+                }
+                ui.end_row();
+                let mut by_name: Vec<_> = m.disks.iter().collect();
+                by_name.sort_by(|a, b| a.0.cmp(b.0));
+                for (name, d) in by_name {
+                    let e = &d.latest;
+                    ui.label(RichText::new(name).monospace());
+                    ui.label(RichText::new(format!("{}:{}", e.node_major, e.node_minor)).monospace().color(color::DIM));
+                    ui.horizontal(|ui| {
+                        w::bar(ui, 60.0, 8.0, d.busy_pct);
+                        ui.label(RichText::new(format!("{:.0}%", d.busy_pct)).monospace());
+                    });
+                    ui.label(RichText::new(w::fmt_count(d.reads_ps)).monospace());
+                    ui.label(RichText::new(w::fmt_count(d.writes_ps)).monospace());
+                    ui.label(RichText::new(e.io_in_progress.to_string()).monospace());
+                    ui.label(RichText::new(w::fmt_count(e.reads_completed as f64)).monospace());
+                    ui.label(RichText::new(w::fmt_count(e.writes_completed as f64)).monospace());
+                    ui.label(RichText::new(w::fmt_count(e.reads_spent_ms as f64)).monospace());
+                    ui.label(RichText::new(w::fmt_count(e.writes_spent_ms as f64)).monospace());
+                    ui.end_row();
+                }
+            });
+        });
+        ui.add_space(6.0);
+        panel(ui, "Wireless", |ui| {
+            if m.wlan.is_empty() {
+                ui.label(RichText::new("No wireless interfaces reported.").color(color::DIM));
+                return;
+            }
+            let s = m
+                .wlan
+                .iter()
+                .enumerate()
+                .map(|(i, (n, st))| Series::new(n.as_str(), color::SERIES[i % 8], st.link.points(win.src, win.from)))
+                .collect();
+            time_plot(ui, "wlan_link", 160.0, win, None, "", s);
+            egui::Grid::new("wlan").num_columns(11).striped(true).spacing([16.0, 3.0]).show(ui, |ui| {
+                for h in ["Interface", "Status", "Link", "Level", "Noise", "nwid", "crypt", "frag", "retry", "misc", "beacon"] {
+                    ui.label(RichText::new(h).strong().color(color::DIM));
+                }
+                ui.end_row();
+                for (name, st) in &m.wlan {
+                    let f = &st.latest;
+                    ui.label(RichText::new(name).monospace());
+                    for v in [
+                        f.status.clone(),
+                        f.quality_link.to_string(),
+                        f.quality_level.to_string(),
+                        f.quality_noise.to_string(),
+                        f.discarded_nwid.to_string(),
+                        f.discarded_crypt.to_string(),
+                        f.discarded_frag.to_string(),
+                        f.discarded_retry.to_string(),
+                        f.discarded_misc.to_string(),
+                        f.missed_beacon.to_string(),
+                    ] {
+                        ui.label(RichText::new(v).monospace());
+                    }
+                    ui.end_row();
+                }
+            });
+        });
+    });
+}

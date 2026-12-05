@@ -1,0 +1,1052 @@
+//! SQLite storage in the exact schema TkmReader writes (TkmReader 1.6.7,
+//! `Query::createTables`), so recorded sessions stay readable by TkmReader-era
+//! tools and the GTK TkmViewer.
+//!
+//! - [`Recorder`] runs on its own thread, records one session per live
+//!   connection and batches inserts in a transaction about once a second.
+//! - [`list_sessions`] / [`load_session`] read any TkmReader database back.
+
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+use rusqlite::types::Value;
+use rusqlite::{Connection, OpenFlags, OptionalExtension, params, params_from_iter};
+
+use crate::client::DeviceTarget;
+use crate::hash::device_hash;
+use crate::proto::monitor;
+use crate::sample::{Payload, Sample, Times};
+
+/// `CREATE TABLE` statements, verbatim from TkmReader's Query::createTables (SQLite3).
+pub const CREATE_TABLES: &str = "\
+CREATE TABLE IF NOT EXISTS tkmDevices (Id INTEGER PRIMARY KEY, Hash TEXT NOT NULL, Name TEXT NOT NULL, Address TEXT NOT NULL, Port INTEGER NOT NULL);\
+CREATE TABLE IF NOT EXISTS tkmSessions (Id INTEGER PRIMARY KEY, Name TEXT NOT NULL, Hash TEXT NOT NULL, CoreCount INTEGER NOT NULL, StartTimestamp INTEGER NOT NULL, EndTimestamp INTEGER NOT NULL, Device INTEGER NOT NULL, CONSTRAINT KFDevice FOREIGN KEY(Device) REFERENCES tkmDevices(Id) ON DELETE CASCADE);\
+CREATE TABLE IF NOT EXISTS tkmProcEvent (Id INTEGER PRIMARY KEY, SystemTime INTEGER NOT NULL, MonotonicTime INTEGER NOT NULL, ReceiveTime INTEGER NOT NULL, ForkCount INTEGER NOT NULL, ExecCount INTEGER NOT NULL, ExitCount INTEGER NOT NULL, UIdCount INTEGER NOT NULL, GIdCount INTEGER NOT NULL, SessionId INTEGER NOT NULL, CONSTRAINT KFSession FOREIGN KEY(SessionId) REFERENCES tkmSessions(Id) ON DELETE CASCADE);\
+CREATE TABLE IF NOT EXISTS tkmSysProcStat (Id INTEGER PRIMARY KEY, SystemTime INTEGER NOT NULL, MonotonicTime INTEGER NOT NULL, ReceiveTime INTEGER NOT NULL, CPUStatName TEXT NOT NULL, CPUStatAll INTEGER NOT NULL, CPUStatUsr INTEGER NOT NULL, CPUStatSys INTEGER NOT NULL, CPUStatIow INTEGER NOT NULL, SessionId INTEGER NOT NULL, CONSTRAINT KFSession FOREIGN KEY(SessionId) REFERENCES tkmSessions(Id) ON DELETE CASCADE);\
+CREATE TABLE IF NOT EXISTS tkmSysProcMemInfo (Id INTEGER PRIMARY KEY, SystemTime INTEGER NOT NULL, MonotonicTime INTEGER NOT NULL, ReceiveTime INTEGER NOT NULL, MemTotal INTEGER NOT NULL, MemFree INTEGER NOT NULL, MemAvail INTEGER NOT NULL, MemCached INTEGER NOT NULL, MemAvailPercent INTEGER NOT NULL, Active INTEGER NOT NULL, Inactive INTEGER NOT NULL, Slab INTEGER NOT NULL, KReclaimable INTEGER NOT NULL, SReclaimable INTEGER NOT NULL, SUnreclaim INTEGER NOT NULL, KernelStack INTEGER NOT NULL, SwapTotal INTEGER NOT NULL, SwapFree INTEGER NOT NULL, SwapCached INTEGER NOT NULL, SwapFreePercent INTEGER NOT NULL, CmaTotal INTEGER NOT NULL, CmaFree INTEGER NOT NULL, SessionId INTEGER NOT NULL, CONSTRAINT KFSession FOREIGN KEY(SessionId) REFERENCES tkmSessions(Id) ON DELETE CASCADE);\
+CREATE TABLE IF NOT EXISTS tkmSysProcDiskStats (Id INTEGER PRIMARY KEY, SystemTime INTEGER NOT NULL, MonotonicTime INTEGER NOT NULL, ReceiveTime INTEGER NOT NULL, Major INTEGER NOT NULL, Minor INTEGER NOT NULL, Name TEXT NOT NULL, ReadsCompleted INTEGER NOT NULL, ReadsMerged INTEGER NOT NULL, ReadsSpent INTEGER NOT NULL, WritesCompleted INTEGER NOT NULL, WritesMerged INTEGER NOT NULL, WritesSpent INTEGER NOT NULL, IOInProgress INTEGER NOT NULL, IOSpent INTEGER NOT NULL, IOWeightedMs INTEGER NOT NULL, SessionId INTEGER NOT NULL, CONSTRAINT KFSession FOREIGN KEY(SessionId) REFERENCES tkmSessions(Id) ON DELETE CASCADE);\
+CREATE TABLE IF NOT EXISTS tkmSysProcPressure (Id INTEGER PRIMARY KEY, SystemTime INTEGER NOT NULL, MonotonicTime INTEGER NOT NULL, ReceiveTime INTEGER NOT NULL, CPUSomeAvg10 REAL NOT NULL, CPUSomeAvg60 REAL NOT NULL, CPUSomeAvg300 REAL NOT NULL, CPUSomeTotal INTEGER NOT NULL, CPUFullAvg10 REAL NOT NULL, CPUFullAvg60 REAL NOT NULL, CPUFullAvg300 REAL NOT NULL, CPUFullTotal INTEGER NOT NULL, MEMSomeAvg10 REAL NOT NULL, MEMSomeAvg60 REAL NOT NULL, MEMSomeAvg300 REAL NOT NULL, MEMSomeTotal INTEGER NOT NULL, MEMFullAvg10 REAL NOT NULL, MEMFullAvg60 REAL NOT NULL, MEMFullAvg300 REAL NOT NULL, MEMFullTotal INTEGER NOT NULL, IOSomeAvg10 REAL NOT NULL, IOSomeAvg60 REAL NOT NULL, IOSomeAvg300 REAL NOT NULL, IOSomeTotal INTEGER NOT NULL, IOFullAvg10 REAL NOT NULL, IOFullAvg60 REAL NOT NULL, IOFullAvg300 REAL NOT NULL, IOFullTotal INTEGER NOT NULL, SessionId INTEGER NOT NULL, CONSTRAINT KFSession FOREIGN KEY(SessionId) REFERENCES tkmSessions(Id) ON DELETE CASCADE);\
+CREATE TABLE IF NOT EXISTS tkmSysProcVMStat (Id INTEGER PRIMARY KEY, SystemTime INTEGER NOT NULL, MonotonicTime INTEGER NOT NULL, ReceiveTime INTEGER NOT NULL, PGpgin INTEGER NOT NULL, PGpgout INTEGER NOT NULL, PSwpin INTEGER NOT NULL, PSwpout INTEGER NOT NULL, PGmajfault INTEGER NOT NULL, PGreuse INTEGER NOT NULL, PGStealKswapd INTEGER NOT NULL, PGStealDirect INTEGER NOT NULL, PGStealKhugepaged INTEGER NOT NULL, PGStealAnon INTEGER NOT NULL, PGStealFile INTEGER NOT NULL, PGScanKswapd INTEGER NOT NULL, PGScanDirect INTEGER NOT NULL, PGScanKhugepaged INTEGER NOT NULL, PGScanDirectThrottle INTEGER NOT NULL, PGScanAnon INTEGER NOT NULL, PGScanFile INTEGER NOT NULL, OOMKill INTEGER NOT NULL, CompactStall INTEGER NOT NULL, CompactFail INTEGER NOT NULL, CompactSuccess INTEGER NOT NULL, ThpFaultAlloc INTEGER NOT NULL, ThpCollapseAlloc INTEGER NOT NULL, ThpCollapseAllocFailed INTEGER NOT NULL, ThpFileAlloc INTEGER NOT NULL, ThpFileMapped INTEGER NOT NULL, ThpSplitPage INTEGER NOT NULL, ThpSplitPageFailed INTEGER NOT NULL, ThpZeroPageAlloc INTEGER NOT NULL, ThpZeroPageAllocFailed INTEGER NOT NULL, ThpSwpout INTEGER NOT NULL, ThpSwpoutFallback INTEGER NOT NULL, SessionId INTEGER NOT NULL, CONSTRAINT KFSession FOREIGN KEY(SessionId) REFERENCES tkmSessions(Id) ON DELETE CASCADE);\
+CREATE TABLE IF NOT EXISTS tkmProcAcct (Id INTEGER PRIMARY KEY, SystemTime INTEGER NOT NULL, MonotonicTime INTEGER NOT NULL, ReceiveTime INTEGER NOT NULL, AcComm TEXT NOT NULL, AcUid INTEGER NOT NULL, AcGid INTEGER NOT NULL, AcPid INTEGER NOT NULL, AcPPid INTEGER NOT NULL, AcUTime INTEGER NOT NULL, AcSTime INTEGER NOT NULL, CpuCount INTEGER NOT NULL, CpuRunRealTotal INTEGER NOT NULL, CpuRunVirtualTotal INTEGER NOT NULL, CpuDelayTotal INTEGER NOT NULL, CpuDelayAverage INTEGER NOT NULL, CoreMem INTEGER NOT NULL, VirtMem INTEGER NOT NULL, HiwaterRss INTEGER NOT NULL, HiwaterVm INTEGER NOT NULL, Nvcsw INTEGER NOT NULL, Nivcsw INTEGER NOT NULL, SwapinCount INTEGER NOT NULL, SwapinDelayTotal INTEGER NOT NULL, SwapinDelayAverage INTEGER NOT NULL, BlkIOCount INTEGER NOT NULL, BlkIODelayTotal INTEGER NOT NULL, BlkIODelayAverage INTEGER NOT NULL, IOStorageReadBytes INTEGER NOT NULL, IOStorageWriteBytes INTEGER NOT NULL, IOReadChar INTEGER NOT NULL, IOWriteChar INTEGER NOT NULL, IOReadSyscalls INTEGER NOT NULL, IOWriteSyscalls INTEGER NOT NULL, FreePagesCount INTEGER NOT NULL, FreePagesDelayTotal INTEGER NOT NULL, FreePagesDelayAverage INTEGER NOT NULL, ThrashingCount INTEGER NOT NULL, ThrashingDelayTotal INTEGER NOT NULL, ThrashingDelayAverage INTEGER NOT NULL, SessionId INTEGER NOT NULL, CONSTRAINT KFSession FOREIGN KEY(SessionId) REFERENCES tkmSessions(Id) ON DELETE CASCADE);\
+CREATE TABLE IF NOT EXISTS tkmProcInfo (Id INTEGER PRIMARY KEY, SystemTime INTEGER NOT NULL, MonotonicTime INTEGER NOT NULL, ReceiveTime INTEGER NOT NULL, Comm TEXT NOT NULL, PID INTEGER NOT NULL, PPID INTEGER NOT NULL, ContextId TEXT NOT NULL, ContextName TEXT NOT NULL, CpuTime INTEGER NOT NULL, CpuPercent INTEGER NOT NULL, MemRSS INTEGER NOT NULL, MemPSS INTEGER NOT NULL, FDCount INTEGER NOT NULL, SessionId INTEGER NOT NULL, CONSTRAINT KFSession FOREIGN KEY(SessionId) REFERENCES tkmSessions(Id) ON DELETE CASCADE);\
+CREATE TABLE IF NOT EXISTS tkmContextInfo (Id INTEGER PRIMARY KEY, SystemTime INTEGER NOT NULL, MonotonicTime INTEGER NOT NULL, ReceiveTime INTEGER NOT NULL, ContextId TEXT NOT NULL, ContextName TEXT NOT NULL, TotalCpuTime INTEGER NOT NULL, TotalCpuPercent INTEGER NOT NULL, TotalMemRSS INTEGER NOT NULL, TotalMemPSS INTEGER NOT NULL, TotalFDCount INTEGER NOT NULL, SessionId INTEGER NOT NULL, CONSTRAINT KFSession FOREIGN KEY(SessionId) REFERENCES tkmSessions(Id) ON DELETE CASCADE);\
+CREATE TABLE IF NOT EXISTS tkmSysProcBuddyInfo (Id INTEGER PRIMARY KEY, SystemTime INTEGER NOT NULL, MonotonicTime INTEGER NOT NULL, ReceiveTime INTEGER NOT NULL, Name TEXT NOT NULL, Zone TEXT NOT NULL, Data TEXT NOT NULL, SessionId INTEGER NOT NULL, CONSTRAINT KFSession FOREIGN KEY(SessionId) REFERENCES tkmSessions(Id) ON DELETE CASCADE);\
+CREATE TABLE IF NOT EXISTS tkmSysProcWireless (Id INTEGER PRIMARY KEY, SystemTime INTEGER NOT NULL, MonotonicTime INTEGER NOT NULL, ReceiveTime INTEGER NOT NULL, Name TEXT NOT NULL, Status TEXT NOT NULL, QualityLink INTEGER NOT NULL, QualityLevel INTEGER NOT NULL, QualityNoise INTEGER NOT NULL, DiscardedNWId INTEGER NOT NULL, DiscardedCrypt INTEGER NOT NULL, DiscardedFrag INTEGER NOT NULL, DiscardedRetry INTEGER NOT NULL, DiscardedMisc INTEGER NOT NULL, MissedBeacon INTEGER NOT NULL, SessionId INTEGER NOT NULL, CONSTRAINT KFSession FOREIGN KEY(SessionId) REFERENCES tkmSessions(Id) ON DELETE CASCADE);";
+
+/// Data columns of each table, between the three time columns and SessionId.
+pub mod cols {
+    pub const PROC_EVENT: &[&str] = &["ForkCount", "ExecCount", "ExitCount", "UIdCount", "GIdCount"];
+    pub const SYS_PROC_STAT: &[&str] =
+        &["CPUStatName", "CPUStatAll", "CPUStatUsr", "CPUStatSys", "CPUStatIow"];
+    pub const SYS_PROC_MEM_INFO: &[&str] = &[
+        "MemTotal", "MemFree", "MemAvail", "MemCached", "MemAvailPercent", "Active", "Inactive",
+        "Slab", "KReclaimable", "SReclaimable", "SUnreclaim", "KernelStack", "SwapTotal",
+        "SwapFree", "SwapCached", "SwapFreePercent", "CmaTotal", "CmaFree",
+    ];
+    pub const SYS_PROC_DISK_STATS: &[&str] = &[
+        "Major", "Minor", "Name", "ReadsCompleted", "ReadsMerged", "ReadsSpent",
+        "WritesCompleted", "WritesMerged", "WritesSpent", "IOInProgress", "IOSpent",
+        "IOWeightedMs",
+    ];
+    pub const SYS_PROC_PRESSURE: &[&str] = &[
+        "CPUSomeAvg10", "CPUSomeAvg60", "CPUSomeAvg300", "CPUSomeTotal", "CPUFullAvg10",
+        "CPUFullAvg60", "CPUFullAvg300", "CPUFullTotal", "MEMSomeAvg10", "MEMSomeAvg60",
+        "MEMSomeAvg300", "MEMSomeTotal", "MEMFullAvg10", "MEMFullAvg60", "MEMFullAvg300",
+        "MEMFullTotal", "IOSomeAvg10", "IOSomeAvg60", "IOSomeAvg300", "IOSomeTotal",
+        "IOFullAvg10", "IOFullAvg60", "IOFullAvg300", "IOFullTotal",
+    ];
+    pub const SYS_PROC_VM_STAT: &[&str] = &[
+        "PGpgin", "PGpgout", "PSwpin", "PSwpout", "PGmajfault", "PGreuse", "PGStealKswapd",
+        "PGStealDirect", "PGStealKhugepaged", "PGStealAnon", "PGStealFile", "PGScanKswapd",
+        "PGScanDirect", "PGScanKhugepaged", "PGScanDirectThrottle", "PGScanAnon", "PGScanFile",
+        "OOMKill", "CompactStall", "CompactFail", "CompactSuccess", "ThpFaultAlloc",
+        "ThpCollapseAlloc", "ThpCollapseAllocFailed", "ThpFileAlloc", "ThpFileMapped",
+        "ThpSplitPage", "ThpSplitPageFailed", "ThpZeroPageAlloc", "ThpZeroPageAllocFailed",
+        "ThpSwpout", "ThpSwpoutFallback",
+    ];
+    pub const PROC_ACCT: &[&str] = &[
+        "AcComm", "AcUid", "AcGid", "AcPid", "AcPPid", "AcUTime", "AcSTime", "CpuCount",
+        "CpuRunRealTotal", "CpuRunVirtualTotal", "CpuDelayTotal", "CpuDelayAverage", "CoreMem",
+        "VirtMem", "HiwaterRss", "HiwaterVm", "Nvcsw", "Nivcsw", "SwapinCount",
+        "SwapinDelayTotal", "SwapinDelayAverage", "BlkIOCount", "BlkIODelayTotal",
+        "BlkIODelayAverage", "IOStorageReadBytes", "IOStorageWriteBytes", "IOReadChar",
+        "IOWriteChar", "IOReadSyscalls", "IOWriteSyscalls", "FreePagesCount",
+        "FreePagesDelayTotal", "FreePagesDelayAverage", "ThrashingCount", "ThrashingDelayTotal",
+        "ThrashingDelayAverage",
+    ];
+    pub const PROC_INFO: &[&str] = &[
+        "Comm", "PID", "PPID", "ContextId", "ContextName", "CpuTime", "CpuPercent", "MemRSS",
+        "MemPSS", "FDCount",
+    ];
+    pub const CONTEXT_INFO: &[&str] = &[
+        "ContextId", "ContextName", "TotalCpuTime", "TotalCpuPercent", "TotalMemRSS",
+        "TotalMemPSS", "TotalFDCount",
+    ];
+    pub const SYS_PROC_BUDDY_INFO: &[&str] = &["Name", "Zone", "Data"];
+    pub const SYS_PROC_WIRELESS: &[&str] = &[
+        "Name", "Status", "QualityLink", "QualityLevel", "QualityNoise", "DiscardedNWId",
+        "DiscardedCrypt", "DiscardedFrag", "DiscardedRetry", "DiscardedMisc", "MissedBeacon",
+    ];
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Table {
+    ProcEvent,
+    SysProcStat,
+    SysProcMemInfo,
+    SysProcDiskStats,
+    SysProcPressure,
+    SysProcVmStat,
+    ProcAcct,
+    ProcInfo,
+    ContextInfo,
+    SysProcBuddyInfo,
+    SysProcWireless,
+}
+
+impl Table {
+    pub const ALL: [Table; 11] = [
+        Table::SysProcStat,
+        Table::SysProcMemInfo,
+        Table::SysProcPressure,
+        Table::ProcEvent,
+        Table::SysProcDiskStats,
+        Table::SysProcVmStat,
+        Table::SysProcBuddyInfo,
+        Table::SysProcWireless,
+        Table::ContextInfo,
+        Table::ProcInfo,
+        Table::ProcAcct,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Table::ProcEvent => "tkmProcEvent",
+            Table::SysProcStat => "tkmSysProcStat",
+            Table::SysProcMemInfo => "tkmSysProcMemInfo",
+            Table::SysProcDiskStats => "tkmSysProcDiskStats",
+            Table::SysProcPressure => "tkmSysProcPressure",
+            Table::SysProcVmStat => "tkmSysProcVMStat",
+            Table::ProcAcct => "tkmProcAcct",
+            Table::ProcInfo => "tkmProcInfo",
+            Table::ContextInfo => "tkmContextInfo",
+            Table::SysProcBuddyInfo => "tkmSysProcBuddyInfo",
+            Table::SysProcWireless => "tkmSysProcWireless",
+        }
+    }
+
+    pub fn columns(self) -> &'static [&'static str] {
+        match self {
+            Table::ProcEvent => cols::PROC_EVENT,
+            Table::SysProcStat => cols::SYS_PROC_STAT,
+            Table::SysProcMemInfo => cols::SYS_PROC_MEM_INFO,
+            Table::SysProcDiskStats => cols::SYS_PROC_DISK_STATS,
+            Table::SysProcPressure => cols::SYS_PROC_PRESSURE,
+            Table::SysProcVmStat => cols::SYS_PROC_VM_STAT,
+            Table::ProcAcct => cols::PROC_ACCT,
+            Table::ProcInfo => cols::PROC_INFO,
+            Table::ContextInfo => cols::CONTEXT_INFO,
+            Table::SysProcBuddyInfo => cols::SYS_PROC_BUDDY_INFO,
+            Table::SysProcWireless => cols::SYS_PROC_WIRELESS,
+        }
+    }
+
+    /// Each Data entry of these tables is one snapshot row per list element.
+    fn is_list(self) -> bool {
+        matches!(
+            self,
+            Table::SysProcStat
+                | Table::SysProcDiskStats
+                | Table::ProcInfo
+                | Table::ContextInfo
+                | Table::SysProcBuddyInfo
+                | Table::SysProcWireless
+        )
+    }
+
+    fn insert_sql(self) -> String {
+        let c = self.columns();
+        format!(
+            "INSERT INTO {} (SystemTime,MonotonicTime,ReceiveTime,{},SessionId) VALUES ({})",
+            self.name(),
+            c.join(","),
+            vec!["?"; c.len() + 4].join(",")
+        )
+    }
+}
+
+fn i(v: impl TryInto<i64>) -> Value {
+    Value::Integer(v.try_into().unwrap_or(i64::MAX))
+}
+fn t(s: &str) -> Value {
+    Value::Text(s.to_string())
+}
+fn r(v: f32) -> Value {
+    Value::Real(v as f64)
+}
+
+/// Map a sample to (table, rows of data-column values).
+pub fn rows_of(p: &Payload) -> (Table, Vec<Vec<Value>>) {
+    match p {
+        Payload::ProcEvent(e) => (
+            Table::ProcEvent,
+            vec![vec![i(e.fork_count), i(e.exec_count), i(e.exit_count), i(e.uid_count), i(e.gid_count)]],
+        ),
+        Payload::SysProcStat(s) => {
+            let cpu = |c: &monitor::CpuStat| vec![t(&c.name), i(c.all), i(c.usr), i(c.sys), i(c.iow)];
+            let mut rows = Vec::new();
+            if let Some(c) = &s.cpu {
+                rows.push(cpu(c));
+            }
+            rows.extend(s.core.iter().map(cpu));
+            (Table::SysProcStat, rows)
+        }
+        Payload::SysProcMemInfo(m) => (
+            Table::SysProcMemInfo,
+            vec![vec![
+                i(m.mem_total), i(m.mem_free), i(m.mem_available), i(m.mem_cached),
+                i(m.mem_percent), i(m.active), i(m.inactive), i(m.slab), i(m.kreclaimable),
+                i(m.sreclaimable), i(m.sunreclaim), i(m.kernel_stack), i(m.swap_total),
+                i(m.swap_free), i(m.swap_cached), i(m.swap_percent), i(m.cma_total), i(m.cma_free),
+            ]],
+        ),
+        Payload::SysProcDiskStats(d) => (
+            Table::SysProcDiskStats,
+            d.disk
+                .iter()
+                .map(|e| {
+                    vec![
+                        i(e.node_major), i(e.node_minor), t(&e.name), i(e.reads_completed),
+                        i(e.reads_merged), i(e.reads_spent_ms), i(e.writes_completed),
+                        i(e.writes_merged), i(e.writes_spent_ms), i(e.io_in_progress),
+                        i(e.io_spent_ms), i(e.io_weighted_ms),
+                    ]
+                })
+                .collect(),
+        ),
+        Payload::SysProcPressure(p) => {
+            let mut row = Vec::with_capacity(24);
+            for psi in [&p.cpu_some, &p.cpu_full, &p.mem_some, &p.mem_full, &p.io_some, &p.io_full] {
+                let d = (*psi).unwrap_or_default();
+                row.extend([r(d.avg10), r(d.avg60), r(d.avg300), i(d.total)]);
+            }
+            (Table::SysProcPressure, vec![row])
+        }
+        Payload::SysProcVmStat(v) => (
+            Table::SysProcVmStat,
+            vec![vec![
+                i(v.pgpgin), i(v.pgpgout), i(v.pswpin), i(v.pswpout), i(v.pgmajfault),
+                i(v.pgreuse), i(v.pgsteal_kswapd), i(v.pgsteal_direct), i(v.pgsteal_khugepaged),
+                i(v.pgsteal_anon), i(v.pgsteal_file), i(v.pgscan_kswapd), i(v.pgscan_direct),
+                i(v.pgscan_khugepaged), i(v.pgscan_direct_throttle), i(v.pgscan_anon),
+                i(v.pgscan_file), i(v.oom_kill), i(v.compact_stall), i(v.compact_fail),
+                i(v.compact_success), i(v.thp_fault_alloc), i(v.thp_collapse_alloc),
+                i(v.thp_collapse_alloc_failed), i(v.thp_file_alloc), i(v.thp_file_mapped),
+                i(v.thp_split_page), i(v.thp_split_page_failed), i(v.thp_zero_page_alloc),
+                i(v.thp_zero_page_alloc_failed), i(v.thp_swpout), i(v.thp_swpout_fallback),
+            ]],
+        ),
+        Payload::ProcAcct(a) => {
+            let cpu = a.cpu.unwrap_or_default();
+            let mem = a.mem.unwrap_or_default();
+            let ctx = a.ctx.unwrap_or_default();
+            let swp = a.swp.unwrap_or_default();
+            let io = a.io.unwrap_or_default();
+            let rec = a.reclaim.unwrap_or_default();
+            let thr = a.thrashing.unwrap_or_default();
+            (
+                Table::ProcAcct,
+                vec![vec![
+                    t(&a.ac_comm), i(a.ac_uid), i(a.ac_gid), i(a.ac_pid), i(a.ac_ppid),
+                    i(a.ac_utime), i(a.ac_stime), i(cpu.cpu_count), i(cpu.cpu_run_real_total),
+                    i(cpu.cpu_run_virtual_total), i(cpu.cpu_delay_total), i(cpu.cpu_delay_average),
+                    i(mem.coremem), i(mem.virtmem), i(mem.hiwater_rss), i(mem.hiwater_vm),
+                    i(ctx.nvcsw), i(ctx.nivcsw), i(swp.swapin_count), i(swp.swapin_delay_total),
+                    i(swp.swapin_delay_average), i(io.blkio_count), i(io.blkio_delay_total),
+                    i(io.blkio_delay_average), i(io.read_bytes), i(io.write_bytes),
+                    i(io.read_char), i(io.write_char), i(io.read_syscalls), i(io.write_syscalls),
+                    i(rec.freepages_count), i(rec.freepages_delay_total),
+                    i(rec.freepages_delay_average), i(thr.thrashing_count),
+                    i(thr.thrashing_delay_total), i(thr.thrashing_delay_average),
+                ]],
+            )
+        }
+        Payload::ProcInfo(p) => (
+            Table::ProcInfo,
+            p.entry
+                .iter()
+                .map(|e| {
+                    vec![
+                        t(&e.comm), i(e.pid), i(e.ppid), t(&e.ctx_id.to_string()), t(&e.ctx_name),
+                        i(e.cpu_time), i(e.cpu_percent), i(e.mem_rss), i(e.mem_pss), i(e.fd_count),
+                    ]
+                })
+                .collect(),
+        ),
+        Payload::ContextInfo(c) => (
+            Table::ContextInfo,
+            c.entry
+                .iter()
+                .map(|e| {
+                    vec![
+                        t(&e.ctx_id.to_string()), t(&e.ctx_name), i(e.total_cpu_time),
+                        i(e.total_cpu_percent), i(e.total_mem_rss), i(e.total_mem_pss),
+                        i(e.total_fd_count),
+                    ]
+                })
+                .collect(),
+        ),
+        Payload::SysProcBuddyInfo(b) => (
+            Table::SysProcBuddyInfo,
+            b.node.iter().map(|n| vec![t(&n.name), t(&n.zone), t(&n.data)]).collect(),
+        ),
+        Payload::SysProcWireless(w) => (
+            Table::SysProcWireless,
+            w.ifw
+                .iter()
+                .map(|f| {
+                    vec![
+                        t(&f.name), t(&f.status), i(f.quality_link), i(f.quality_level),
+                        i(f.quality_noise), i(f.discarded_nwid), i(f.discarded_crypt),
+                        i(f.discarded_frag), i(f.discarded_retry), i(f.discarded_misc),
+                        i(f.missed_beacon),
+                    ]
+                })
+                .collect(),
+        ),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Recorder
+// ---------------------------------------------------------------------------
+
+#[allow(clippy::large_enum_variant)]
+enum StoreMsg {
+    Begin {
+        info: monitor::SessionInfo,
+        target: DeviceTarget,
+        started: u64,
+    },
+    Sample(Arc<Sample>),
+    End {
+        ended: u64,
+    },
+}
+
+#[derive(Default)]
+pub struct RecorderStats {
+    pub rows: AtomicU64,
+    pub sessions: AtomicU64,
+    pub last_error: Mutex<Option<String>>,
+}
+
+/// Background SQLite writer. Dropping it flushes and closes the session.
+pub struct Recorder {
+    tx: Option<Sender<StoreMsg>>,
+    join: Option<JoinHandle<()>>,
+    pub stats: Arc<RecorderStats>,
+    pub path: PathBuf,
+}
+
+const FLUSH_EVERY: Duration = Duration::from_secs(1);
+const FLUSH_ROWS: usize = 5000;
+
+impl Recorder {
+    pub fn open(path: &Path) -> rusqlite::Result<Self> {
+        if let Some(dir) = path.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        let conn = open_rw(path)?;
+        let stats = Arc::new(RecorderStats::default());
+        let (tx, rx) = mpsc::channel();
+        let st = stats.clone();
+        let join = std::thread::Builder::new()
+            .name("tkm-recorder".into())
+            .spawn(move || writer(conn, rx, st))
+            .expect("spawn recorder");
+        Ok(Self {
+            tx: Some(tx),
+            join: Some(join),
+            stats,
+            path: path.to_path_buf(),
+        })
+    }
+
+    pub fn begin_session(&self, info: monitor::SessionInfo, target: DeviceTarget, started: u64) {
+        self.send(StoreMsg::Begin { info, target, started });
+    }
+
+    pub fn sample(&self, s: Arc<Sample>) {
+        self.send(StoreMsg::Sample(s));
+    }
+
+    pub fn end_session(&self, ended: u64) {
+        self.send(StoreMsg::End { ended });
+    }
+
+    fn send(&self, m: StoreMsg) {
+        if let Some(tx) = &self.tx {
+            let _ = tx.send(m);
+        }
+    }
+}
+
+impl Drop for Recorder {
+    fn drop(&mut self) {
+        self.tx.take();
+        if let Some(j) = self.join.take() {
+            let _ = j.join();
+        }
+    }
+}
+
+pub fn open_rw(path: &Path) -> rusqlite::Result<Connection> {
+    let conn = Connection::open(path)?;
+    conn.busy_timeout(Duration::from_secs(5))?;
+    conn.execute_batch("PRAGMA foreign_keys = ON;")?;
+    conn.execute_batch(CREATE_TABLES)?;
+    Ok(conn)
+}
+
+struct Writer {
+    conn: Connection,
+    session_id: Option<i64>,
+    pending: Vec<Arc<Sample>>,
+    stats: Arc<RecorderStats>,
+}
+
+fn writer(conn: Connection, rx: Receiver<StoreMsg>, stats: Arc<RecorderStats>) {
+    let mut w = Writer {
+        conn,
+        session_id: None,
+        pending: Vec::new(),
+        stats,
+    };
+    let mut last_flush = Instant::now();
+    loop {
+        match rx.recv_timeout(FLUSH_EVERY) {
+            Ok(StoreMsg::Sample(s)) => {
+                if w.session_id.is_some() {
+                    w.pending.push(s);
+                }
+            }
+            Ok(StoreMsg::Begin { info, target, started }) => {
+                w.flush();
+                w.end(started);
+                let res = w.begin(&info, &target, started);
+                w.report(res);
+            }
+            Ok(StoreMsg::End { ended }) => {
+                w.flush();
+                w.end(ended);
+            }
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => {
+                w.flush();
+                w.end(crate::sample::now_secs());
+                return;
+            }
+        }
+        if w.pending.len() >= FLUSH_ROWS || last_flush.elapsed() >= FLUSH_EVERY {
+            w.flush();
+            last_flush = Instant::now();
+        }
+    }
+}
+
+impl Writer {
+    fn report<T>(&self, r: rusqlite::Result<T>) {
+        if let Err(e) = r {
+            log::error!("recorder: {e}");
+            *self.stats.last_error.lock().unwrap() = Some(e.to_string());
+        }
+    }
+
+    fn begin(&mut self, info: &monitor::SessionInfo, target: &DeviceTarget, started: u64) -> rusqlite::Result<()> {
+        let dev_hash = device_hash(&target.address, target.port);
+        let tx = self.conn.transaction()?;
+        let dev_id: i64 = match tx
+            .query_row("SELECT Id FROM tkmDevices WHERE Hash IS ?1 LIMIT 1", [&dev_hash], |r| r.get(0))
+            .optional()?
+        {
+            Some(id) => {
+                tx.execute("UPDATE tkmDevices SET Name = ?1 WHERE Id = ?2", params![target.name, id])?;
+                id
+            }
+            None => {
+                tx.execute(
+                    "INSERT INTO tkmDevices (Hash,Name,Address,Port) VALUES (?1,?2,?3,?4)",
+                    params![dev_hash, target.name, target.address, target.port],
+                )?;
+                tx.last_insert_rowid()
+            }
+        };
+        // A re-issued hash replaces the old session, as TkmReader does.
+        tx.execute("DELETE FROM tkmSessions WHERE Hash IS ?1", [&info.hash])?;
+        let name = session_name(target, started);
+        tx.execute(
+            "INSERT INTO tkmSessions (Hash,Name,CoreCount,StartTimestamp,EndTimestamp,Device) VALUES (?1,?2,?3,?4,0,?5)",
+            params![info.hash, name, info.core_count, started as i64, dev_id],
+        )?;
+        self.session_id = Some(tx.last_insert_rowid());
+        tx.commit()?;
+        self.stats.sessions.fetch_add(1, Ordering::Relaxed);
+        Ok(())
+    }
+
+    fn end(&mut self, ended: u64) {
+        if let Some(id) = self.session_id.take() {
+            let r = self.conn.execute(
+                "UPDATE tkmSessions SET EndTimestamp = ?1 WHERE Id = ?2",
+                params![ended as i64, id],
+            );
+            self.report(r);
+        }
+    }
+
+    fn flush(&mut self) {
+        if self.pending.is_empty() {
+            return;
+        }
+        let Some(sid) = self.session_id else {
+            self.pending.clear();
+            return;
+        };
+        let batch = std::mem::take(&mut self.pending);
+        let res = (|| -> rusqlite::Result<u64> {
+            let tx = self.conn.transaction()?;
+            let mut n = 0u64;
+            for s in &batch {
+                n += insert_sample(&tx, sid, s)?;
+            }
+            tx.commit()?;
+            Ok(n)
+        })();
+        match res {
+            Ok(n) => {
+                self.stats.rows.fetch_add(n, Ordering::Relaxed);
+            }
+            Err(e) => self.report::<()>(Err(e)),
+        }
+    }
+}
+
+pub fn session_name(target: &DeviceTarget, started: u64) -> String {
+    let ts = chrono::DateTime::from_timestamp(started as i64, 0)
+        .map(|d| d.with_timezone(&chrono::Local).format("%Y%m%d-%H%M%S").to_string())
+        .unwrap_or_else(|| started.to_string());
+    format!("{}.{}", target.name, ts)
+}
+
+/// Insert one sample under `session_id`; returns the number of rows written.
+pub fn insert_sample(conn: &Connection, session_id: i64, s: &Sample) -> rusqlite::Result<u64> {
+    let (table, rows) = rows_of(&s.payload);
+    let mut stmt = conn.prepare_cached(&table.insert_sql())?;
+    let n = rows.len() as u64;
+    for row in rows {
+        let mut vals = Vec::with_capacity(row.len() + 4);
+        vals.push(i(s.times.system));
+        vals.push(i(s.times.monotonic));
+        vals.push(i(s.times.receive));
+        vals.extend(row);
+        vals.push(Value::Integer(session_id));
+        stmt.execute(params_from_iter(vals))?;
+    }
+    Ok(n)
+}
+
+// ---------------------------------------------------------------------------
+// Reader
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone)]
+pub struct SessionRow {
+    pub id: i64,
+    pub hash: String,
+    pub name: String,
+    pub core_count: u32,
+    pub start: u64,
+    pub end: u64,
+    pub device_name: String,
+    pub device_address: String,
+    pub device_port: i64,
+}
+
+pub fn open_ro(path: &Path) -> rusqlite::Result<Connection> {
+    let conn = Connection::open_with_flags(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )?;
+    conn.busy_timeout(Duration::from_secs(5))?;
+    Ok(conn)
+}
+
+pub fn list_sessions(path: &Path) -> rusqlite::Result<Vec<SessionRow>> {
+    let conn = open_ro(path)?;
+    let mut stmt = conn.prepare(
+        "SELECT s.Id, s.Hash, s.Name, s.CoreCount, s.StartTimestamp, s.EndTimestamp, \
+         COALESCE(d.Name,''), COALESCE(d.Address,''), COALESCE(d.Port,0) \
+         FROM tkmSessions s LEFT JOIN tkmDevices d ON d.Id = s.Device ORDER BY s.Id DESC",
+    )?;
+    
+    stmt
+        .query_map([], |r| {
+            Ok(SessionRow {
+                id: r.get(0)?,
+                hash: r.get(1)?,
+                name: r.get(2)?,
+                core_count: r.get::<_, i64>(3)? as u32,
+                start: r.get::<_, i64>(4)? as u64,
+                end: r.get::<_, i64>(5)? as u64,
+                device_name: r.get(6)?,
+                device_address: r.get(7)?,
+                device_port: r.get(8)?,
+            })
+        })?
+        .collect()
+}
+
+pub fn delete_session(path: &Path, session_id: i64) -> rusqlite::Result<()> {
+    let conn = open_rw(path)?;
+    let tx = conn.unchecked_transaction()?;
+    for t in Table::ALL {
+        tx.execute(&format!("DELETE FROM {} WHERE SessionId = ?1", t.name()), [session_id])?;
+    }
+    tx.execute("DELETE FROM tkmSessions WHERE Id = ?1", [session_id])?;
+    tx.commit()
+}
+
+fn existing_columns(conn: &Connection, table: &str) -> rusqlite::Result<HashSet<String>> {
+    let mut stmt = conn.prepare(&format!("PRAGMA table_info({table})"))?;
+    let names = stmt.query_map([], |r| r.get::<_, String>(1))?.collect::<Result<_, _>>()?;
+    Ok(names)
+}
+
+/// Read every sample of one session, calling `f` for each, table by table.
+/// Rows of list tables that share the same timestamps are regrouped into one
+/// snapshot sample. Columns missing in older databases read as 0 / "".
+pub fn load_session(
+    path: &Path,
+    session_id: i64,
+    mut f: impl FnMut(Sample),
+    mut progress: impl FnMut(Table),
+) -> rusqlite::Result<()> {
+    let conn = open_ro(path)?;
+    for table in Table::ALL {
+        progress(table);
+        let have = existing_columns(&conn, table.name())?;
+        if have.is_empty() {
+            continue;
+        }
+        let select: Vec<String> = table
+            .columns()
+            .iter()
+            .map(|c| if have.contains(*c) { format!("\"{c}\"") } else { "NULL".into() })
+            .collect();
+        let sql = format!(
+            "SELECT SystemTime, MonotonicTime, ReceiveTime, {} FROM {} WHERE SessionId = ?1 ORDER BY Id",
+            select.join(","),
+            table.name()
+        );
+        let mut stmt = conn.prepare(&sql)?;
+        let mut rows = stmt.query([session_id])?;
+        let mut group: Option<(Times, Payload)> = None;
+        let mut keys: HashSet<String> = HashSet::new();
+        while let Some(row) = rows.next()? {
+            let times = Times {
+                system: row.get::<_, Option<i64>>(0)?.unwrap_or(0) as u64,
+                monotonic: row.get::<_, Option<i64>>(1)?.unwrap_or(0) as u64,
+                receive: row.get::<_, Option<i64>>(2)?.unwrap_or(0) as u64,
+            };
+            let v = RowVals { row, base: 3 };
+            if table.is_list() {
+                // A new snapshot starts when the timestamps change, or when an
+                // entry repeats (two snapshots taken within the same second).
+                let key = match table {
+                    Table::SysProcStat | Table::SysProcWireless => v.s(0)?,
+                    _ => v.s(0)? + "/" + &v.s(1)?,
+                };
+                if let Some((gt, _)) = &group
+                    && (*gt != times || keys.contains(&key)) {
+                        let (gt, gp) = group.take().unwrap();
+                        f(Sample { times: gt, payload: gp });
+                        keys.clear();
+                    }
+                keys.insert(key);
+                let (_, p) = group.get_or_insert_with(|| (times, empty_list(table)));
+                push_list_row(p, &v)?;
+            } else {
+                f(Sample { times, payload: single_row(table, &v)? });
+            }
+        }
+        if let Some((gt, gp)) = group.take() {
+            f(Sample { times: gt, payload: gp });
+        }
+    }
+    Ok(())
+}
+
+struct RowVals<'a, 'b> {
+    row: &'a rusqlite::Row<'b>,
+    base: usize,
+}
+
+impl RowVals<'_, '_> {
+    fn u(&self, k: usize) -> rusqlite::Result<u64> {
+        Ok(match self.row.get_ref(self.base + k)? {
+            rusqlite::types::ValueRef::Integer(v) => v as u64,
+            rusqlite::types::ValueRef::Real(v) => v as u64,
+            rusqlite::types::ValueRef::Text(s) => std::str::from_utf8(s).ok().and_then(|s| s.parse().ok()).unwrap_or(0),
+            _ => 0,
+        })
+    }
+    fn u32(&self, k: usize) -> rusqlite::Result<u32> {
+        Ok(self.u(k)? as u32)
+    }
+    fn i32(&self, k: usize) -> rusqlite::Result<i32> {
+        Ok(match self.row.get_ref(self.base + k)? {
+            rusqlite::types::ValueRef::Integer(v) => v as i32,
+            rusqlite::types::ValueRef::Real(v) => v as i32,
+            _ => 0,
+        })
+    }
+    fn f(&self, k: usize) -> rusqlite::Result<f32> {
+        Ok(match self.row.get_ref(self.base + k)? {
+            rusqlite::types::ValueRef::Integer(v) => v as f32,
+            rusqlite::types::ValueRef::Real(v) => v as f32,
+            _ => 0.0,
+        })
+    }
+    fn s(&self, k: usize) -> rusqlite::Result<String> {
+        Ok(match self.row.get_ref(self.base + k)? {
+            rusqlite::types::ValueRef::Text(s) => String::from_utf8_lossy(s).into_owned(),
+            rusqlite::types::ValueRef::Integer(v) => v.to_string(),
+            _ => String::new(),
+        })
+    }
+}
+
+fn empty_list(t: Table) -> Payload {
+    match t {
+        Table::SysProcStat => Payload::SysProcStat(Default::default()),
+        Table::SysProcDiskStats => Payload::SysProcDiskStats(Default::default()),
+        Table::ProcInfo => Payload::ProcInfo(Default::default()),
+        Table::ContextInfo => Payload::ContextInfo(Default::default()),
+        Table::SysProcBuddyInfo => Payload::SysProcBuddyInfo(Default::default()),
+        Table::SysProcWireless => Payload::SysProcWireless(Default::default()),
+        _ => unreachable!("not a list table"),
+    }
+}
+
+fn push_list_row(p: &mut Payload, v: &RowVals) -> rusqlite::Result<()> {
+    match p {
+        Payload::SysProcStat(s) => {
+            let c = monitor::CpuStat {
+                name: v.s(0)?,
+                all: v.u32(1)?,
+                usr: v.u32(2)?,
+                sys: v.u32(3)?,
+                iow: v.u32(4)?,
+            };
+            if c.name == "cpu" && s.cpu.is_none() {
+                s.cpu = Some(c);
+            } else {
+                s.core.push(c);
+            }
+        }
+        Payload::SysProcDiskStats(d) => d.disk.push(monitor::DiskStatEntry {
+            node_major: v.u32(0)?,
+            node_minor: v.u32(1)?,
+            name: v.s(2)?,
+            reads_completed: v.u(3)?,
+            reads_merged: v.u(4)?,
+            reads_spent_ms: v.u(5)?,
+            writes_completed: v.u(6)?,
+            writes_merged: v.u(7)?,
+            writes_spent_ms: v.u(8)?,
+            io_in_progress: v.u(9)?,
+            io_spent_ms: v.u(10)?,
+            io_weighted_ms: v.u(11)?,
+        }),
+        Payload::ProcInfo(p) => p.entry.push(monitor::ProcInfoEntry {
+            comm: v.s(0)?,
+            pid: v.u32(1)?,
+            ppid: v.u32(2)?,
+            ctx_id: v.u(3)?,
+            ctx_name: v.s(4)?,
+            cpu_time: v.u(5)?,
+            cpu_percent: v.u32(6)?,
+            mem_rss: v.u(7)?,
+            mem_pss: v.u(8)?,
+            fd_count: v.u32(9)?,
+        }),
+        Payload::ContextInfo(c) => c.entry.push(monitor::ContextInfoEntry {
+            ctx_id: v.u(0)?,
+            ctx_name: v.s(1)?,
+            total_cpu_time: v.u(2)?,
+            total_cpu_percent: v.u32(3)?,
+            total_mem_rss: v.u(4)?,
+            total_mem_pss: v.u(5)?,
+            total_fd_count: v.u32(6)?,
+        }),
+        Payload::SysProcBuddyInfo(b) => b.node.push(monitor::BuddyInfo {
+            name: v.s(0)?,
+            zone: v.s(1)?,
+            data: v.s(2)?,
+        }),
+        Payload::SysProcWireless(w) => w.ifw.push(monitor::WlanInterface {
+            name: v.s(0)?,
+            status: v.s(1)?,
+            quality_link: v.i32(2)?,
+            quality_level: v.i32(3)?,
+            quality_noise: v.i32(4)?,
+            discarded_nwid: v.u32(5)?,
+            discarded_crypt: v.u32(6)?,
+            discarded_frag: v.u32(7)?,
+            discarded_retry: v.u32(8)?,
+            discarded_misc: v.u32(9)?,
+            missed_beacon: v.u32(10)?,
+        }),
+        _ => {}
+    }
+    Ok(())
+}
+
+fn single_row(t: Table, v: &RowVals) -> rusqlite::Result<Payload> {
+    Ok(match t {
+        Table::ProcEvent => Payload::ProcEvent(monitor::ProcEvent {
+            fork_count: v.u32(0)?,
+            exec_count: v.u32(1)?,
+            exit_count: v.u32(2)?,
+            uid_count: v.u32(3)?,
+            gid_count: v.u32(4)?,
+        }),
+        Table::SysProcMemInfo => Payload::SysProcMemInfo(monitor::SysProcMemInfo {
+            mem_total: v.u(0)?,
+            mem_free: v.u(1)?,
+            mem_available: v.u(2)?,
+            mem_cached: v.u(3)?,
+            mem_percent: v.u32(4)?,
+            active: v.u(5)?,
+            inactive: v.u(6)?,
+            slab: v.u(7)?,
+            kreclaimable: v.u(8)?,
+            sreclaimable: v.u(9)?,
+            sunreclaim: v.u(10)?,
+            kernel_stack: v.u(11)?,
+            swap_total: v.u(12)?,
+            swap_free: v.u(13)?,
+            swap_cached: v.u(14)?,
+            swap_percent: v.u32(15)?,
+            cma_total: v.u(16)?,
+            cma_free: v.u(17)?,
+        }),
+        Table::SysProcPressure => {
+            let psi = |k: usize| -> rusqlite::Result<Option<monitor::PsiData>> {
+                Ok(Some(monitor::PsiData {
+                    avg10: v.f(k)?,
+                    avg60: v.f(k + 1)?,
+                    avg300: v.f(k + 2)?,
+                    total: v.u(k + 3)?,
+                }))
+            };
+            Payload::SysProcPressure(monitor::SysProcPressure {
+                cpu_some: psi(0)?,
+                cpu_full: psi(4)?,
+                mem_some: psi(8)?,
+                mem_full: psi(12)?,
+                io_some: psi(16)?,
+                io_full: psi(20)?,
+            })
+        }
+        Table::SysProcVmStat => {
+            let mut a = [0u64; 32];
+            for (k, slot) in a.iter_mut().enumerate() {
+                *slot = v.u(k)?;
+            }
+            Payload::SysProcVmStat(monitor::SysProcVmStat {
+                pgpgin: a[0],
+                pgpgout: a[1],
+                pswpin: a[2],
+                pswpout: a[3],
+                pgmajfault: a[4],
+                pgreuse: a[5],
+                pgsteal_kswapd: a[6],
+                pgsteal_direct: a[7],
+                pgsteal_khugepaged: a[8],
+                pgsteal_anon: a[9],
+                pgsteal_file: a[10],
+                pgscan_kswapd: a[11],
+                pgscan_direct: a[12],
+                pgscan_khugepaged: a[13],
+                pgscan_direct_throttle: a[14],
+                pgscan_anon: a[15],
+                pgscan_file: a[16],
+                oom_kill: a[17],
+                compact_stall: a[18],
+                compact_fail: a[19],
+                compact_success: a[20],
+                thp_fault_alloc: a[21],
+                thp_collapse_alloc: a[22],
+                thp_collapse_alloc_failed: a[23],
+                thp_file_alloc: a[24],
+                thp_file_mapped: a[25],
+                thp_split_page: a[26],
+                thp_split_page_failed: a[27],
+                thp_zero_page_alloc: a[28],
+                thp_zero_page_alloc_failed: a[29],
+                thp_swpout: a[30],
+                thp_swpout_fallback: a[31],
+            })
+        }
+        Table::ProcAcct => Payload::ProcAcct(monitor::ProcAcct {
+            ac_comm: v.s(0)?,
+            ac_uid: v.u32(1)?,
+            ac_gid: v.u32(2)?,
+            ac_pid: v.u32(3)?,
+            ac_ppid: v.u32(4)?,
+            ac_utime: v.u(5)?,
+            ac_stime: v.u(6)?,
+            cpu: Some(monitor::ProcAcctCpu {
+                cpu_count: v.u(7)?,
+                cpu_run_real_total: v.u(8)?,
+                cpu_run_virtual_total: v.u(9)?,
+                cpu_delay_total: v.u(10)?,
+                cpu_delay_average: v.u(11)?,
+            }),
+            mem: Some(monitor::ProcAcctMem {
+                coremem: v.u(12)?,
+                virtmem: v.u(13)?,
+                hiwater_rss: v.u(14)?,
+                hiwater_vm: v.u(15)?,
+            }),
+            ctx: Some(monitor::ProcAcctCtx {
+                nvcsw: v.u(16)?,
+                nivcsw: v.u(17)?,
+            }),
+            swp: Some(monitor::ProcAcctSwp {
+                swapin_count: v.u(18)?,
+                swapin_delay_total: v.u(19)?,
+                swapin_delay_average: v.u(20)?,
+            }),
+            io: Some(monitor::ProcAcctIo {
+                blkio_count: v.u(21)?,
+                blkio_delay_total: v.u(22)?,
+                blkio_delay_average: v.u(23)?,
+                read_bytes: v.u(24)?,
+                write_bytes: v.u(25)?,
+                read_char: v.u(26)?,
+                write_char: v.u(27)?,
+                read_syscalls: v.u(28)?,
+                write_syscalls: v.u(29)?,
+            }),
+            reclaim: Some(monitor::ProcAcctReclaim {
+                freepages_count: v.u(30)?,
+                freepages_delay_total: v.u(31)?,
+                freepages_delay_average: v.u(32)?,
+            }),
+            thrashing: Some(monitor::ProcAcctThrashing {
+                thrashing_count: v.u(33)?,
+                thrashing_delay_total: v.u(34)?,
+                thrashing_delay_average: v.u(35)?,
+            }),
+        }),
+        _ => unreachable!("list table"),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tmp(name: &str) -> PathBuf {
+        let p = std::env::temp_dir().join(format!("tkmviewer-test-{}-{name}.db", std::process::id()));
+        let _ = std::fs::remove_file(&p);
+        p
+    }
+
+    #[test]
+    fn same_second_snapshots_stay_separate() {
+        let path = tmp("same-second");
+        let conn = open_rw(&path).unwrap();
+        conn.execute("INSERT INTO tkmDevices (Hash,Name,Address,Port) VALUES ('d','d','a',1)", []).unwrap();
+        conn.execute("INSERT INTO tkmSessions (Hash,Name,CoreCount,StartTimestamp,EndTimestamp,Device) VALUES ('s','s',1,0,0,1)", []).unwrap();
+        let times = Times { system: 5, monotonic: 5, receive: 5 };
+        for all in [10, 20] {
+            let st = monitor::SysProcStat {
+                cpu: Some(monitor::CpuStat { name: "cpu".into(), all, ..Default::default() }),
+                core: vec![monitor::CpuStat { name: "cpu0".into(), all, ..Default::default() }],
+            };
+            insert_sample(&conn, 1, &Sample { times, payload: Payload::SysProcStat(st) }).unwrap();
+        }
+        let mut got = vec![];
+        load_session(&path, 1, |s| got.push(s), |_| {}).unwrap();
+        assert_eq!(got.len(), 2);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn insert_sql_matches_column_count() {
+        for t in Table::ALL {
+            let sql = t.insert_sql();
+            let q = sql.matches('?').count();
+            assert_eq!(q, t.columns().len() + 4, "{}", t.name());
+        }
+    }
+
+    #[test]
+    fn record_and_read_back() {
+        let path = tmp("rw");
+        {
+            let rec = Recorder::open(&path).unwrap();
+            let info = monitor::SessionInfo {
+                hash: "12345".into(),
+                core_count: 2,
+                ..Default::default()
+            };
+            rec.begin_session(info, DeviceTarget::default(), 1000);
+            let times = Times { system: 10, monotonic: 20, receive: 30 };
+            rec.sample(Arc::new(Sample {
+                times,
+                payload: Payload::ProcInfo(monitor::ProcInfo {
+                    entry: vec![
+                        monitor::ProcInfoEntry { comm: "it's".into(), pid: 1, ctx_id: u64::MAX, ..Default::default() },
+                        monitor::ProcInfoEntry { comm: "b".into(), pid: 2, ..Default::default() },
+                    ],
+                }),
+            }));
+            rec.sample(Arc::new(Sample {
+                times,
+                payload: Payload::SysProcStat(monitor::SysProcStat {
+                    cpu: Some(monitor::CpuStat { name: "cpu".into(), all: 50, ..Default::default() }),
+                    core: vec![monitor::CpuStat { name: "cpu0".into(), all: 40, ..Default::default() }],
+                }),
+            }));
+            rec.end_session(2000);
+        }
+        let sessions = list_sessions(&path).unwrap();
+        assert_eq!(sessions.len(), 1);
+        assert_eq!(sessions[0].hash, "12345");
+        assert_eq!(sessions[0].end, 2000);
+        let mut got = vec![];
+        load_session(&path, sessions[0].id, |s| got.push(s), |_| {}).unwrap();
+        assert_eq!(got.len(), 2);
+        let pi = got.iter().find_map(|s| match &s.payload {
+            Payload::ProcInfo(p) => Some(p.clone()),
+            _ => None,
+        });
+        let pi = pi.unwrap();
+        assert_eq!(pi.entry.len(), 2);
+        assert_eq!(pi.entry[0].comm, "it's");
+        assert_eq!(pi.entry[0].ctx_id, u64::MAX);
+        delete_session(&path, sessions[0].id).unwrap();
+        assert!(list_sessions(&path).unwrap().is_empty());
+        let _ = std::fs::remove_file(&path);
+    }
+}

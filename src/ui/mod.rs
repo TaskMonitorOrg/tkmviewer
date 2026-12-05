@@ -1,0 +1,696 @@
+//! egui application: top bar with tabs, session strip, the active view, and a
+//! status bar. All network and SQLite work runs on background threads; this
+//! module only drains their events and draws.
+
+mod contexts;
+mod io;
+mod memory;
+mod overview;
+mod processes;
+mod sessions;
+mod snapshot;
+pub mod widgets;
+
+use std::collections::VecDeque;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
+use std::sync::mpsc::{self, Receiver, Sender};
+
+use egui::{Color32, RichText, Ui};
+
+use crate::client::{self, ClientConfig, ClientEvent, ClientHandle, DeviceTarget, LaneInfo};
+use crate::model::Model;
+use crate::proto::{SCHEMA_VERSION, monitor};
+use crate::sample::{TimeSource, now_secs};
+use crate::store::{Recorder, SessionRow};
+use widgets::{PlotWindow, color};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum Tab {
+    Overview,
+    Processes,
+    Contexts,
+    Memory,
+    Io,
+    Sessions,
+}
+
+impl Tab {
+    const ALL: [Tab; 6] = [Tab::Overview, Tab::Processes, Tab::Contexts, Tab::Memory, Tab::Io, Tab::Sessions];
+    fn label(self) -> &'static str {
+        match self {
+            Tab::Overview => "Overview",
+            Tab::Processes => "Processes",
+            Tab::Contexts => "Contexts",
+            Tab::Memory => "Memory",
+            Tab::Io => "Disks & Net",
+            Tab::Sessions => "Sessions",
+        }
+    }
+    fn key(self) -> egui::Key {
+        match self {
+            Tab::Overview => egui::Key::Num1,
+            Tab::Processes => egui::Key::Num2,
+            Tab::Contexts => egui::Key::Num3,
+            Tab::Memory => egui::Key::Num4,
+            Tab::Io => egui::Key::Num5,
+            Tab::Sessions => egui::Key::Num6,
+        }
+    }
+}
+
+/// Plot windows offered in the top bar, in seconds (0 = whole session).
+const WINDOWS: [(u64, &str); 6] = [(60, "1 min"), (300, "5 min"), (900, "15 min"), (3600, "1 h"), (21600, "6 h"), (0, "All")];
+
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    pub target: DeviceTarget,
+    pub recent: Vec<DeviceTarget>,
+    pub auto_reconnect: bool,
+    pub record: bool,
+    pub db_path: PathBuf,
+    pub time_source: TimeSource,
+    pub window_secs: u64,
+    pub tab: Tab,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            target: DeviceTarget::default(),
+            recent: Vec::new(),
+            auto_reconnect: true,
+            record: true,
+            db_path: default_db_path(),
+            time_source: TimeSource::Monotonic,
+            window_secs: 300,
+            tab: Tab::Overview,
+        }
+    }
+}
+
+pub fn default_db_path() -> PathBuf {
+    dirs::data_dir()
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join("tkmviewer")
+        .join("tkmviewer.db")
+}
+
+/// Session metadata shown in the session strip.
+#[derive(Clone)]
+pub struct SessionView {
+    pub name: String,
+    pub hash: String,
+    pub device: String,
+    pub core_count: u32,
+    pub libtkm_version: String,
+    pub lanes: Vec<LaneInfo>,
+    pub keep_alive_us: u64,
+    pub started: u64,
+    pub ended: Option<u64>,
+}
+
+#[derive(Clone, PartialEq)]
+enum ConnState {
+    Idle,
+    Connecting(u32),
+    Handshake,
+    Live,
+    Lost(String),
+}
+
+pub struct Saved {
+    pub row: SessionRow,
+    pub view: SessionView,
+    pub model: Model,
+}
+
+pub enum Loading {
+    Idle,
+    Running { rx: Receiver<Result<Saved, String>>, what: String },
+}
+
+/// Per-view UI state that survives across frames.
+#[derive(Default)]
+pub struct ViewState {
+    pub procs: processes::State,
+    pub contexts: contexts::State,
+    pub sessions: sessions::State,
+}
+
+pub struct TkmApp {
+    settings: Settings,
+    events_tx: Sender<ClientEvent>,
+    events_rx: Receiver<ClientEvent>,
+    client: Option<ClientHandle>,
+    recorder: Option<Arc<Recorder>>,
+    conn: ConnState,
+    live: Model,
+    live_session: Option<SessionView>,
+    saved: Option<Saved>,
+    loading: Loading,
+    show_connect: bool,
+    log: VecDeque<(u64, String, bool)>,
+    vs: ViewState,
+    tour: Option<snapshot::Tour>,
+}
+
+impl TkmApp {
+    pub fn new(cc: &eframe::CreationContext<'_>, connect: Option<DeviceTarget>, db: Option<PathBuf>) -> Self {
+        setup_style(&cc.egui_ctx);
+        let mut settings: Settings = cc
+            .storage
+            .and_then(|s| eframe::get_value(s, eframe::APP_KEY))
+            .unwrap_or_default();
+        if let Some(db) = db {
+            settings.db_path = db;
+        }
+        let (tx, rx) = mpsc::channel();
+        let mut app = Self {
+            settings,
+            events_tx: tx,
+            events_rx: rx,
+            client: None,
+            recorder: None,
+            conn: ConnState::Idle,
+            live: Model::new(),
+            live_session: None,
+            saved: None,
+            loading: Loading::Idle,
+            show_connect: false,
+            log: VecDeque::new(),
+            vs: ViewState::default(),
+            tour: snapshot::Tour::from_env(),
+        };
+        app.vs.sessions.dirty = true;
+        if let Some(t) = connect {
+            app.settings.target = t;
+            app.connect(&cc.egui_ctx);
+        } else if app.settings.recent.is_empty() {
+            app.show_connect = true;
+        }
+        app
+    }
+
+    fn note(&mut self, msg: impl Into<String>, error: bool) {
+        let msg = msg.into();
+        if error {
+            log::warn!("{msg}");
+        } else {
+            log::info!("{msg}");
+        }
+        self.log.push_back((now_secs(), msg, error));
+        while self.log.len() > 200 {
+            self.log.pop_front();
+        }
+    }
+
+    fn connect(&mut self, ctx: &egui::Context) {
+        self.disconnect();
+        let target = self.settings.target.clone();
+        self.settings.recent.retain(|t| t != &target);
+        self.settings.recent.insert(0, target.clone());
+        self.settings.recent.truncate(8);
+
+        if self.settings.record {
+            if self.recorder.as_ref().is_none_or(|r| r.path != self.settings.db_path) {
+                self.recorder = None;
+                match Recorder::open(&self.settings.db_path) {
+                    Ok(r) => self.recorder = Some(Arc::new(r)),
+                    Err(e) => self.note(format!("cannot open database {}: {e}", self.settings.db_path.display()), true),
+                }
+            }
+        } else {
+            self.recorder = None;
+        }
+
+        let tx = self.events_tx.clone();
+        let rec = self.recorder.clone();
+        let ctx = ctx.clone();
+        let cfg = ClientConfig {
+            target,
+            auto_reconnect: self.settings.auto_reconnect,
+            descriptor_id: "TkmViewer".into(),
+        };
+        self.client = Some(client::spawn(cfg, move |ev| {
+            if let Some(rec) = &rec {
+                match &ev {
+                    ClientEvent::SessionStarted { info, target, started, .. } => {
+                        rec.begin_session(info.clone(), target.clone(), *started)
+                    }
+                    ClientEvent::Sample(s) => rec.sample(s.clone()),
+                    ClientEvent::Disconnected { .. } => rec.end_session(now_secs()),
+                    _ => {}
+                }
+            }
+            let _ = tx.send(ev);
+            ctx.request_repaint();
+        }));
+        self.saved = None;
+    }
+
+    fn disconnect(&mut self) {
+        if let Some(c) = &self.client {
+            c.stop();
+        }
+    }
+
+    fn is_connected(&self) -> bool {
+        self.client.as_ref().is_some_and(|c| !c.is_finished())
+    }
+
+    fn drain_events(&mut self) {
+        while let Ok(ev) = self.events_rx.try_recv() {
+            match ev {
+                ClientEvent::Connecting { attempt, target } => {
+                    self.conn = ConnState::Connecting(attempt);
+                    if attempt == 1 {
+                        self.note(format!("connecting to {}:{}", target.address, target.port), false);
+                    }
+                }
+                ClientEvent::Connected { peer } => {
+                    self.conn = ConnState::Handshake;
+                    self.note(format!("connected to {peer}"), false);
+                }
+                ClientEvent::SessionStarted { info, lanes, target, started } => {
+                    let view = session_view(&info, lanes, &target, started);
+                    if !info.libtkm_version.is_empty() && info.libtkm_version != SCHEMA_VERSION {
+                        self.note(
+                            format!("device libtkm {} differs from viewer schema {SCHEMA_VERSION}", info.libtkm_version),
+                            true,
+                        );
+                    }
+                    self.note(format!("session {} started", view.hash), false);
+                    self.live = Model::new();
+                    self.live_session = Some(view);
+                    self.conn = ConnState::Live;
+                    self.vs.sessions.dirty = true;
+                }
+                ClientEvent::Sample(s) => self.live.ingest(&s),
+                ClientEvent::Status(s) => {
+                    if s.what == monitor::status::What::Error as i32 {
+                        self.note(format!("device error for {}: {}", s.request_id, s.reason), true);
+                    }
+                }
+                ClientEvent::Disconnected { reason } => {
+                    if let Some(v) = &mut self.live_session {
+                        v.ended.get_or_insert(now_secs());
+                    }
+                    self.note(format!("disconnected: {reason}"), true);
+                    self.conn = ConnState::Lost(reason);
+                    self.vs.sessions.dirty = true;
+                }
+                ClientEvent::Finished => {
+                    self.client = None;
+                    if !matches!(self.conn, ConnState::Lost(_)) {
+                        self.conn = ConnState::Idle;
+                    }
+                }
+            }
+        }
+    }
+
+    fn poll_loading(&mut self) {
+        if let Loading::Running { rx, .. } = &self.loading {
+            match rx.try_recv() {
+                Ok(Ok(saved)) => {
+                    self.note(format!("opened saved session {}", saved.row.name), false);
+                    self.saved = Some(saved);
+                    self.loading = Loading::Idle;
+                    if self.settings.tab == Tab::Sessions {
+                        self.settings.tab = Tab::Overview;
+                    }
+                }
+                Ok(Err(e)) => {
+                    self.note(e, true);
+                    self.loading = Loading::Idle;
+                }
+                Err(mpsc::TryRecvError::Empty) => {}
+                Err(mpsc::TryRecvError::Disconnected) => self.loading = Loading::Idle,
+            }
+        }
+    }
+
+    pub fn open_saved(&mut self, row: SessionRow, ctx: &egui::Context) {
+        let (tx, rx) = mpsc::channel();
+        let path = self.settings.db_path.clone();
+        let ctx = ctx.clone();
+        let what = row.name.clone();
+        std::thread::spawn(move || {
+            let mut model = Model::new();
+            let res = crate::store::load_session(&path, row.id, |s| model.ingest(&s), |_| ctx.request_repaint())
+                .map(|_| {
+                    let view = SessionView {
+                        name: row.name.clone(),
+                        hash: row.hash.clone(),
+                        device: format!("{} ({}:{})", row.device_name, row.device_address, row.device_port),
+                        core_count: row.core_count,
+                        libtkm_version: String::new(),
+                        lanes: Vec::new(),
+                        keep_alive_us: 0,
+                        started: row.start,
+                        ended: (row.end != 0).then_some(row.end),
+                    };
+                    Saved { row, view, model }
+                })
+                .map_err(|e| format!("cannot load session: {e}"));
+            let _ = tx.send(res);
+            ctx.request_repaint();
+        });
+        self.loading = Loading::Running { rx, what };
+    }
+
+    fn model(&self) -> (&Model, Option<&SessionView>) {
+        match &self.saved {
+            Some(s) => (&s.model, Some(&s.view)),
+            None => (&self.live, self.live_session.as_ref()),
+        }
+    }
+
+    fn window(&self) -> PlotWindow {
+        let (m, _) = self.model();
+        let src = self.settings.time_source;
+        let to = m.now_x(src);
+        // Charts start at the first sample until the session is longer than
+        // the window, then scroll like htop/btop.
+        let first = m.first_times.map(|t| t.get(src) as f64).unwrap_or(to);
+        let from = if self.settings.window_secs == 0 {
+            first
+        } else {
+            (to - self.settings.window_secs as f64).max(first.min(to - 10.0))
+        };
+        PlotWindow { src, from, to }
+    }
+
+    fn top_bar(&mut self, ui: &mut Ui) {
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("TkmViewer").strong().size(16.0).color(color::ACCENT));
+            ui.add_space(12.0);
+            for t in Tab::ALL {
+                let sel = self.settings.tab == t;
+                let text = RichText::new(t.label()).size(14.0);
+                if ui.selectable_label(sel, if sel { text.strong() } else { text }).clicked() {
+                    self.settings.tab = t;
+                }
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if self.is_connected() {
+                    if ui.button("Disconnect").clicked() {
+                        self.disconnect();
+                    }
+                } else if ui.button("Connect…").clicked() {
+                    self.show_connect = true;
+                }
+                ui.separator();
+                let cur = WINDOWS.iter().find(|w| w.0 == self.settings.window_secs).map(|w| w.1).unwrap_or("custom");
+                egui::ComboBox::from_id_salt("window")
+                    .selected_text(cur)
+                    .width(70.0)
+                    .show_ui(ui, |ui| {
+                        for (secs, label) in WINDOWS {
+                            ui.selectable_value(&mut self.settings.window_secs, secs, label);
+                        }
+                    });
+                egui::ComboBox::from_id_salt("timesrc")
+                    .selected_text(self.settings.time_source.label())
+                    .width(120.0)
+                    .show_ui(ui, |ui| {
+                        for s in TimeSource::ALL {
+                            ui.selectable_value(&mut self.settings.time_source, s, s.label());
+                        }
+                    });
+            });
+        });
+    }
+
+    fn session_strip(&mut self, ui: &mut Ui) {
+        let mut back_to_live = false;
+        {
+            let (model, view) = self.model();
+            ui.horizontal_wrapped(|ui| {
+                let Some(v) = view else {
+                    ui.label(RichText::new("No session. Connect to a TaskMonitor device or open a saved session.").color(color::DIM));
+                    return;
+                };
+                if self.saved.is_some() {
+                    ui.label(RichText::new("SAVED").strong().color(Color32::BLACK).background_color(color::YELLOW));
+                    if ui.small_button("Back to live").clicked() {
+                        back_to_live = true;
+                    }
+                } else {
+                    ui.label(RichText::new("LIVE").strong().color(Color32::BLACK).background_color(color::GREEN));
+                }
+                ui.label(RichText::new(&v.device).strong().color(color::TITLE));
+                ui.label(RichText::new(format!("session {}", v.hash)).color(color::DIM));
+                ui.label(RichText::new(format!("{} cores", v.core_count)).color(color::DIM));
+                if !v.libtkm_version.is_empty() {
+                    let ok = v.libtkm_version == SCHEMA_VERSION;
+                    let txt = format!("libtkm {}", v.libtkm_version);
+                    if ok {
+                        ui.label(RichText::new(txt).color(color::DIM));
+                    } else {
+                        ui.label(RichText::new(format!("! {txt}")).color(color::YELLOW))
+                            .on_hover_text(format!("This viewer was built against LibTaskMonitor {SCHEMA_VERSION} schemas"));
+                    }
+                }
+                for l in v.lanes.iter().filter(|l| !l.sources.is_empty()) {
+                    let srcs: Vec<&str> = l.sources.iter().map(|s| s.as_str_name()).collect();
+                    ui.label(RichText::new(format!("{} {}", l.name, widgets::fmt_interval(l.interval))).color(color::ACCENT))
+                        .on_hover_text(srcs.join(", "));
+                }
+                if let Some(t) = model.last_times {
+                    let age = now_secs().saturating_sub(t.receive);
+                    let txt = if self.saved.is_some() {
+                        format!("{} samples", model.samples)
+                    } else {
+                        format!("{} samples, last {} s ago", model.samples, age)
+                    };
+                    ui.label(RichText::new(txt).color(color::DIM));
+                }
+            });
+        }
+        if back_to_live {
+            self.saved = None;
+        }
+    }
+
+    fn status_bar(&mut self, ui: &mut Ui) {
+        ui.horizontal(|ui| {
+            let (dot, txt) = match &self.conn {
+                ConnState::Idle => (color::DIM, "offline".to_string()),
+                ConnState::Connecting(1) => (color::YELLOW, "connecting…".to_string()),
+                ConnState::Connecting(n) => (color::YELLOW, format!("reconnecting (attempt {n})…")),
+                ConnState::Handshake => (color::YELLOW, "waiting for session…".to_string()),
+                ConnState::Live => (color::GREEN, format!("live: {}:{}", self.settings.target.address, self.settings.target.port)),
+                ConnState::Lost(r) => (color::RED, format!("disconnected: {r}")),
+            };
+            ui.label(RichText::new("•").color(dot).size(18.0));
+            ui.label(txt);
+            ui.separator();
+            match &self.recorder {
+                Some(r) => {
+                    let rows = r.stats.rows.load(Ordering::Relaxed);
+                    ui.label(RichText::new(format!("recording: {} rows written to {}", rows, r.path.display())).color(color::DIM));
+                    if let Some(e) = r.stats.last_error.lock().unwrap().as_ref() {
+                        ui.label(RichText::new(format!("! {e}")).color(color::RED));
+                    }
+                }
+                None => {
+                    ui.label(RichText::new("not recording").color(color::DIM));
+                }
+            }
+            if let Loading::Running { what, .. } = &self.loading {
+                ui.separator();
+                ui.spinner();
+                ui.label(format!("loading {what}…"));
+            }
+            if let Some((_, msg, err)) = self.log.back() {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let r = ui.label(RichText::new(msg).color(if *err { color::YELLOW } else { color::DIM }));
+                    r.on_hover_ui(|ui| {
+                        for (t, m, e) in self.log.iter().rev().take(20) {
+                            ui.label(RichText::new(format!("{}  {m}", widgets::fmt_epoch(*t))).color(if *e { color::YELLOW } else { color::TITLE }));
+                        }
+                    });
+                });
+            }
+        });
+    }
+
+    fn connect_window(&mut self, ctx: &egui::Context) {
+        if !self.show_connect {
+            return;
+        }
+        let mut open = true;
+        let mut go = false;
+        egui::Window::new("Connect to TaskMonitor")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .show(ctx, |ui| {
+                egui::Grid::new("connect").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
+                    ui.label("Device name");
+                    ui.text_edit_singleline(&mut self.settings.target.name);
+                    ui.end_row();
+                    ui.label("Address");
+                    let r = ui.text_edit_singleline(&mut self.settings.target.address);
+                    if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                        go = true;
+                    }
+                    ui.end_row();
+                    ui.label("TCP port");
+                    ui.add(egui::DragValue::new(&mut self.settings.target.port).range(1..=65535));
+                    ui.end_row();
+                    ui.label("");
+                    ui.checkbox(&mut self.settings.auto_reconnect, "Reconnect automatically (new session each time)");
+                    ui.end_row();
+                    ui.label("");
+                    ui.checkbox(&mut self.settings.record, "Record sessions to SQLite");
+                    ui.end_row();
+                    ui.label("Database");
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(self.settings.db_path.display().to_string()).monospace().small());
+                        if ui.small_button("Change…").clicked()
+                            && let Some(p) = rfd::FileDialog::new()
+                                .add_filter("SQLite database", &["db", "sqlite", "sqlite3"])
+                                .set_file_name("tkmviewer.db")
+                                .save_file()
+                            {
+                                self.settings.db_path = p;
+                                self.vs.sessions.dirty = true;
+                            }
+                    });
+                    ui.end_row();
+                });
+                ui.label(
+                    RichText::new("Polling intervals come from the device (taskmonitor.conf) in its session reply.")
+                        .small()
+                        .color(color::DIM),
+                );
+                if !self.settings.recent.is_empty() {
+                    ui.separator();
+                    ui.label(RichText::new("Recent").color(color::DIM));
+                    let mut pick = None;
+                    for t in &self.settings.recent {
+                        if ui.link(format!("{}  {}:{}", t.name, t.address, t.port)).clicked() {
+                            pick = Some(t.clone());
+                        }
+                    }
+                    if let Some(t) = pick {
+                        self.settings.target = t;
+                    }
+                }
+                ui.separator();
+                if ui.button(RichText::new("Connect").strong()).clicked() {
+                    go = true;
+                }
+            });
+        if go {
+            self.connect(ctx);
+            self.show_connect = false;
+        } else if !open {
+            self.show_connect = false;
+        }
+    }
+
+    fn shortcuts(&mut self, ctx: &egui::Context) {
+        if ctx.memory(|m| m.focused().is_some()) {
+            return;
+        }
+        ctx.input(|i| {
+            for t in Tab::ALL {
+                if i.key_pressed(t.key()) {
+                    self.settings.tab = t;
+                }
+            }
+        });
+    }
+}
+
+fn session_view(info: &monitor::SessionInfo, lanes: Vec<LaneInfo>, target: &DeviceTarget, started: u64) -> SessionView {
+    SessionView {
+        name: crate::store::session_name(target, started),
+        hash: info.hash.clone(),
+        device: format!("{} ({}:{})", target.name, target.address, target.port),
+        core_count: info.core_count,
+        libtkm_version: info.libtkm_version.clone(),
+        lanes,
+        keep_alive_us: info.keep_alive_interval,
+        started,
+        ended: None,
+    }
+}
+
+fn setup_style(ctx: &egui::Context) {
+    ctx.set_theme(egui::Theme::Dark);
+    ctx.all_styles_mut(|style| {
+        style.visuals.panel_fill = color::BG;
+        style.visuals.override_text_color = Some(Color32::from_gray(215));
+        style.visuals.window_fill = color::PANEL_BG;
+        style.visuals.extreme_bg_color = Color32::from_rgb(0x0b, 0x0d, 0x10);
+        style.visuals.selection.bg_fill = Color32::from_rgb(0x1f, 0x4e, 0x6b);
+        style.spacing.item_spacing = egui::vec2(8.0, 6.0);
+    });
+}
+
+impl eframe::App for TkmApp {
+    fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        self.drain_events();
+        self.poll_loading();
+        self.shortcuts(&ctx);
+        if let Some(tour) = &mut self.tour
+            && let Some(tab) = tour.tick(&ctx, self.live.samples > 0) {
+                self.settings.tab = tab;
+                if tab == Tab::Processes && self.vs.procs.selected.is_none() {
+                    self.vs.procs.selected = self.live.procs.iter().max_by_key(|p| p.cpu_percent).map(|p| p.pid);
+                }
+            }
+
+        egui::Panel::top("top").show(ui, |ui| {
+            ui.add_space(4.0);
+            self.top_bar(ui);
+            ui.add_space(2.0);
+            self.session_strip(ui);
+            ui.add_space(2.0);
+        });
+        egui::Panel::bottom("status").show(ui, |ui| self.status_bar(ui));
+
+        let win = self.window();
+        let tab = self.settings.tab;
+        let mut open_row = None;
+        let connected = self.is_connected();
+        egui::CentralPanel::default().show(ui, |ui| {
+            let model = match &self.saved {
+                Some(s) => &s.model,
+                None => &self.live,
+            };
+            match tab {
+                Tab::Overview => overview::show(ui, model, win, &mut self.vs),
+                Tab::Processes => processes::show(ui, model, win, &mut self.vs.procs),
+                Tab::Contexts => contexts::show(ui, model, win, &mut self.vs.contexts),
+                Tab::Memory => memory::show(ui, model, win),
+                Tab::Io => io::show(ui, model, win),
+                Tab::Sessions => {
+                    let live_hash = self.live_session.as_ref().filter(|_| self.conn == ConnState::Live).map(|v| v.hash.clone());
+                    open_row = sessions::show(ui, &mut self.settings.db_path, live_hash.as_deref(), connected, &mut self.vs.sessions);
+                }
+            }
+        });
+        if let Some(row) = open_row {
+            self.open_saved(row, &ctx);
+        }
+
+        self.connect_window(&ctx);
+
+        // Keep "last sample N s ago" fresh without busy repainting.
+        ctx.request_repaint_after(std::time::Duration::from_secs(1));
+    }
+
+    fn save(&mut self, storage: &mut dyn eframe::Storage) {
+        eframe::set_value(storage, eframe::APP_KEY, &self.settings);
+    }
+}

@@ -1,0 +1,409 @@
+//! In-memory model of one session: bounded time series for charts plus the
+//! latest snapshots for tables. Fed the same way from a live connection and
+//! from a saved session, so every view works for both.
+
+use std::collections::{BTreeMap, HashMap, VecDeque};
+
+use crate::proto::monitor;
+use crate::sample::{Payload, Sample, TimeSource, Times};
+
+/// Points kept per system-wide series (2 h at 1 s sampling).
+pub const SERIES_CAP: usize = 7200;
+/// Points kept per process or context series.
+pub const ENTITY_CAP: usize = 900;
+
+#[derive(Debug, Clone, Default)]
+pub struct Series {
+    pts: VecDeque<(Times, f64)>,
+    cap: usize,
+}
+
+impl Series {
+    pub fn with_cap(cap: usize) -> Self {
+        Self { pts: VecDeque::new(), cap }
+    }
+
+    pub fn push(&mut self, t: Times, v: f64) {
+        if self.cap == 0 {
+            self.cap = SERIES_CAP;
+        }
+        if self.pts.len() >= self.cap {
+            self.pts.pop_front();
+        }
+        self.pts.push_back((t, v));
+    }
+
+    pub fn last(&self) -> Option<f64> {
+        self.pts.back().map(|p| p.1)
+    }
+
+    pub fn len(&self) -> usize {
+        self.pts.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.pts.is_empty()
+    }
+
+    /// Plot points `[x, y]` with x in seconds of `src`, keeping x >= `from`.
+    pub fn points(&self, src: TimeSource, from: f64) -> Vec<[f64; 2]> {
+        self.pts
+            .iter()
+            .map(|(t, v)| [t.get(src) as f64, *v])
+            .filter(|p| p[0] >= from)
+            .collect()
+    }
+
+    pub fn max_in(&self, src: TimeSource, from: f64) -> f64 {
+        self.pts
+            .iter()
+            .filter(|(t, _)| t.get(src) as f64 >= from)
+            .map(|p| p.1)
+            .fold(0.0, f64::max)
+    }
+}
+
+#[derive(Debug, Default)]
+pub struct CpuSeries {
+    pub all: Series,
+    pub usr: Series,
+    pub sys: Series,
+    pub iow: Series,
+}
+
+impl CpuSeries {
+    fn push(&mut self, t: Times, c: &monitor::CpuStat) {
+        self.all.push(t, c.all as f64);
+        self.usr.push(t, c.usr as f64);
+        self.sys.push(t, c.sys as f64);
+        self.iow.push(t, c.iow as f64);
+    }
+}
+
+#[derive(Debug)]
+pub struct EntityHistory {
+    pub cpu: Series,
+    pub rss: Series,
+    pub pss: Series,
+    pub last_seen: u64,
+}
+
+impl Default for EntityHistory {
+    fn default() -> Self {
+        Self {
+            cpu: Series::with_cap(ENTITY_CAP),
+            rss: Series::with_cap(ENTITY_CAP),
+            pss: Series::with_cap(ENTITY_CAP),
+            last_seen: 0,
+        }
+    }
+}
+
+#[derive(Debug, Default)]
+pub struct DiskState {
+    pub latest: monitor::DiskStatEntry,
+    pub latest_t: Times,
+    pub reads_ps: f64,
+    pub writes_ps: f64,
+    pub busy_pct: f64,
+    pub busy: Series,
+    pub reads: Series,
+    pub writes: Series,
+}
+
+#[derive(Debug, Default)]
+pub struct WlanState {
+    pub latest: monitor::WlanInterface,
+    pub link: Series,
+    pub level: Series,
+    pub noise: Series,
+}
+
+/// VM counters shown as rates, by proto field order.
+pub const VM_FIELDS: [&str; 32] = [
+    "pgpgin", "pgpgout", "pswpin", "pswpout", "pgmajfault", "pgreuse", "pgsteal_kswapd",
+    "pgsteal_direct", "pgsteal_khugepaged", "pgsteal_anon", "pgsteal_file", "pgscan_kswapd",
+    "pgscan_direct", "pgscan_khugepaged", "pgscan_direct_throttle", "pgscan_anon", "pgscan_file",
+    "oom_kill", "compact_stall", "compact_fail", "compact_success", "thp_fault_alloc",
+    "thp_collapse_alloc", "thp_collapse_alloc_failed", "thp_file_alloc", "thp_file_mapped",
+    "thp_split_page", "thp_split_page_failed", "thp_zero_page_alloc",
+    "thp_zero_page_alloc_failed", "thp_swpout", "thp_swpout_fallback",
+];
+
+pub fn vm_values(v: &monitor::SysProcVmStat) -> [u64; 32] {
+    [
+        v.pgpgin, v.pgpgout, v.pswpin, v.pswpout, v.pgmajfault, v.pgreuse, v.pgsteal_kswapd,
+        v.pgsteal_direct, v.pgsteal_khugepaged, v.pgsteal_anon, v.pgsteal_file, v.pgscan_kswapd,
+        v.pgscan_direct, v.pgscan_khugepaged, v.pgscan_direct_throttle, v.pgscan_anon,
+        v.pgscan_file, v.oom_kill, v.compact_stall, v.compact_fail, v.compact_success,
+        v.thp_fault_alloc, v.thp_collapse_alloc, v.thp_collapse_alloc_failed, v.thp_file_alloc,
+        v.thp_file_mapped, v.thp_split_page, v.thp_split_page_failed, v.thp_zero_page_alloc,
+        v.thp_zero_page_alloc_failed, v.thp_swpout, v.thp_swpout_fallback,
+    ]
+}
+
+#[derive(Debug, Default)]
+pub struct Model {
+    pub samples: u64,
+    pub last_times: Option<Times>,
+    pub first_times: Option<Times>,
+
+    // CPU
+    pub cpu: Option<monitor::SysProcStat>,
+    pub cpu_total: CpuSeries,
+    pub cpu_cores: BTreeMap<usize, Series>,
+
+    // Memory
+    pub mem: Option<monitor::SysProcMemInfo>,
+    pub mem_used_pct: Series,
+    pub swap_used_pct: Series,
+    pub mem_avail_mb: Series,
+    pub mem_cached_mb: Series,
+    pub mem_active_mb: Series,
+    pub mem_inactive_mb: Series,
+    pub mem_slab_mb: Series,
+
+    // Pressure
+    pub psi: Option<monitor::SysProcPressure>,
+    pub psi_cpu_some: Series,
+    pub psi_mem_some: Series,
+    pub psi_mem_full: Series,
+    pub psi_io_some: Series,
+    pub psi_io_full: Series,
+
+    // Process events
+    pub proc_event: Option<monitor::ProcEvent>,
+    pub ev_fork: Series,
+    pub ev_exec: Series,
+    pub ev_exit: Series,
+
+    // Processes
+    pub procs: Vec<monitor::ProcInfoEntry>,
+    pub procs_t: Times,
+    pub proc_hist: HashMap<u32, EntityHistory>,
+    pub proc_acct: HashMap<u32, (monitor::ProcAcct, Times)>,
+
+    // Contexts
+    pub contexts: Vec<monitor::ContextInfoEntry>,
+    pub ctx_hist: HashMap<u64, EntityHistory>,
+
+    // I/O
+    pub disks: BTreeMap<String, DiskState>,
+    pub wlan: BTreeMap<String, WlanState>,
+
+    // VM / buddy
+    pub vm: Option<(monitor::SysProcVmStat, Times)>,
+    pub vm_rates: [f64; 32],
+    pub vm_majfault: Series,
+    pub vm_swpin: Series,
+    pub vm_swpout: Series,
+    pub vm_pgin: Series,
+    pub vm_pgout: Series,
+    pub buddy: Vec<monitor::BuddyInfo>,
+}
+
+fn kb_to_mb(v: u64) -> f64 {
+    v as f64 / 1024.0
+}
+
+/// Seconds between two samples, preferring the device's monotonic clock.
+fn dt(a: Times, b: Times) -> f64 {
+    let m = b.monotonic.saturating_sub(a.monotonic);
+    if m > 0 {
+        return m as f64;
+    }
+    b.receive.saturating_sub(a.receive) as f64
+}
+
+fn rate(prev: u64, cur: u64, secs: f64) -> f64 {
+    if secs <= 0.0 { 0.0 } else { cur.saturating_sub(prev) as f64 / secs }
+}
+
+impl Model {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn ingest(&mut self, s: &Sample) {
+        let t = s.times;
+        self.samples += 1;
+        self.first_times.get_or_insert(t);
+        if self.last_times.is_none_or(|l| t.monotonic >= l.monotonic) {
+            self.last_times = Some(t);
+        }
+        match &s.payload {
+            Payload::SysProcStat(st) => {
+                if let Some(c) = &st.cpu {
+                    self.cpu_total.push(t, c);
+                }
+                for (i, c) in st.core.iter().enumerate() {
+                    self.cpu_cores.entry(i).or_default().push(t, c.all as f64);
+                }
+                self.cpu = Some(st.clone());
+            }
+            Payload::SysProcMemInfo(m) => {
+                if m.mem_total > 0 {
+                    let used = m.mem_total.saturating_sub(m.mem_available) as f64 / m.mem_total as f64 * 100.0;
+                    self.mem_used_pct.push(t, used);
+                }
+                if m.swap_total > 0 {
+                    let used = m.swap_total.saturating_sub(m.swap_free) as f64 / m.swap_total as f64 * 100.0;
+                    self.swap_used_pct.push(t, used);
+                } else {
+                    self.swap_used_pct.push(t, 0.0);
+                }
+                self.mem_avail_mb.push(t, kb_to_mb(m.mem_available));
+                self.mem_cached_mb.push(t, kb_to_mb(m.mem_cached));
+                self.mem_active_mb.push(t, kb_to_mb(m.active));
+                self.mem_inactive_mb.push(t, kb_to_mb(m.inactive));
+                self.mem_slab_mb.push(t, kb_to_mb(m.slab));
+                self.mem = Some(*m);
+            }
+            Payload::SysProcPressure(p) => {
+                let a = |d: &Option<monitor::PsiData>| d.as_ref().map(|d| d.avg10 as f64).unwrap_or(0.0);
+                self.psi_cpu_some.push(t, a(&p.cpu_some));
+                self.psi_mem_some.push(t, a(&p.mem_some));
+                self.psi_mem_full.push(t, a(&p.mem_full));
+                self.psi_io_some.push(t, a(&p.io_some));
+                self.psi_io_full.push(t, a(&p.io_full));
+                self.psi = Some(*p);
+            }
+            Payload::ProcEvent(e) => {
+                self.ev_fork.push(t, e.fork_count as f64);
+                self.ev_exec.push(t, e.exec_count as f64);
+                self.ev_exit.push(t, e.exit_count as f64);
+                self.proc_event = Some(*e);
+            }
+            Payload::ProcInfo(p) => {
+                for e in &p.entry {
+                    let h = self.proc_hist.entry(e.pid).or_default();
+                    h.cpu.push(t, e.cpu_percent as f64);
+                    h.rss.push(t, kb_to_mb(e.mem_rss));
+                    h.pss.push(t, kb_to_mb(e.mem_pss));
+                    h.last_seen = t.monotonic;
+                }
+                // Forget processes gone from the latest snapshot.
+                let alive: std::collections::HashSet<u32> = p.entry.iter().map(|e| e.pid).collect();
+                self.proc_hist.retain(|pid, _| alive.contains(pid));
+                self.procs = p.entry.clone();
+                self.procs_t = t;
+            }
+            Payload::ProcAcct(a) => {
+                self.proc_acct.insert(a.ac_pid, (a.clone(), t));
+                if self.proc_acct.len() > 8192 {
+                    let newest = self.proc_acct.values().map(|(_, t)| t.monotonic).max().unwrap_or(0);
+                    self.proc_acct.retain(|_, (_, t)| t.monotonic + 600 >= newest);
+                }
+            }
+            Payload::ContextInfo(c) => {
+                for e in &c.entry {
+                    let h = self.ctx_hist.entry(e.ctx_id).or_default();
+                    h.cpu.push(t, e.total_cpu_percent as f64);
+                    h.rss.push(t, kb_to_mb(e.total_mem_rss));
+                    h.pss.push(t, kb_to_mb(e.total_mem_pss));
+                    h.last_seen = t.monotonic;
+                }
+                let alive: std::collections::HashSet<u64> = c.entry.iter().map(|e| e.ctx_id).collect();
+                self.ctx_hist.retain(|id, _| alive.contains(id));
+                self.contexts = c.entry.clone();
+            }
+            Payload::SysProcDiskStats(d) => {
+                for e in &d.disk {
+                    let st = self.disks.entry(e.name.clone()).or_insert_with(|| DiskState {
+                        busy: Series::with_cap(SERIES_CAP),
+                        reads: Series::with_cap(SERIES_CAP),
+                        writes: Series::with_cap(SERIES_CAP),
+                        ..Default::default()
+                    });
+                    if st.latest_t != Times::default() {
+                        let secs = dt(st.latest_t, t);
+                        if secs > 0.0 {
+                            st.reads_ps = rate(st.latest.reads_completed, e.reads_completed, secs);
+                            st.writes_ps = rate(st.latest.writes_completed, e.writes_completed, secs);
+                            st.busy_pct = (rate(st.latest.io_spent_ms, e.io_spent_ms, secs) / 10.0).min(100.0);
+                            st.busy.push(t, st.busy_pct);
+                            st.reads.push(t, st.reads_ps);
+                            st.writes.push(t, st.writes_ps);
+                        }
+                    }
+                    st.latest = e.clone();
+                    st.latest_t = t;
+                }
+            }
+            Payload::SysProcWireless(w) => {
+                for f in &w.ifw {
+                    let st = self.wlan.entry(f.name.clone()).or_default();
+                    st.link.push(t, f.quality_link as f64);
+                    st.level.push(t, f.quality_level as f64);
+                    st.noise.push(t, f.quality_noise as f64);
+                    st.latest = f.clone();
+                }
+            }
+            Payload::SysProcVmStat(v) => {
+                if let Some((prev, pt)) = &self.vm {
+                    let secs = dt(*pt, t);
+                    if secs > 0.0 {
+                        let a = vm_values(prev);
+                        let b = vm_values(v);
+                        for k in 0..32 {
+                            self.vm_rates[k] = rate(a[k], b[k], secs);
+                        }
+                        self.vm_pgin.push(t, self.vm_rates[0]);
+                        self.vm_pgout.push(t, self.vm_rates[1]);
+                        self.vm_swpin.push(t, self.vm_rates[2]);
+                        self.vm_swpout.push(t, self.vm_rates[3]);
+                        self.vm_majfault.push(t, self.vm_rates[4]);
+                    }
+                }
+                self.vm = Some((*v, t));
+            }
+            Payload::SysProcBuddyInfo(b) => {
+                self.buddy = b.node.clone();
+            }
+        }
+    }
+
+    /// Latest x value on the chosen time axis.
+    pub fn now_x(&self, src: TimeSource) -> f64 {
+        self.last_times.map(|t| t.get(src) as f64).unwrap_or(0.0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn t(m: u64) -> Times {
+        Times { system: 1_700_000_000 + m, monotonic: m, receive: 1_700_000_000 + m }
+    }
+
+    #[test]
+    fn disk_rates_from_cumulative_counters() {
+        let mut m = Model::new();
+        let disk = |r, busy| monitor::DiskStatEntry {
+            name: "sda".into(),
+            reads_completed: r,
+            io_spent_ms: busy,
+            ..Default::default()
+        };
+        for (sec, r, busy) in [(10, 100, 0), (12, 300, 1000)] {
+            m.ingest(&Sample {
+                times: t(sec),
+                payload: Payload::SysProcDiskStats(monitor::SysProcDiskStats { disk: vec![disk(r, busy)] }),
+            });
+        }
+        let d = &m.disks["sda"];
+        assert_eq!(d.reads_ps, 100.0);
+        assert_eq!(d.busy_pct, 50.0);
+    }
+
+    #[test]
+    fn series_is_bounded() {
+        let mut s = Series::with_cap(3);
+        for i in 0..10 {
+            s.push(t(i), i as f64);
+        }
+        assert_eq!(s.len(), 3);
+        assert_eq!(s.points(TimeSource::Monotonic, 0.0)[0], [7.0, 7.0]);
+    }
+}
