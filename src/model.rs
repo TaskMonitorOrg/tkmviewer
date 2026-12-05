@@ -627,4 +627,17 @@ mod tests {
         assert_eq!(s.len(), 3);
         assert_eq!(s.points(TimeSource::Monotonic, 0.0)[0], [7.0, 7.0]);
     }
+
+    #[test]
+    fn process_list_follows_each_proc_info() {
+        let list = |pids: &[u32]| monitor::ProcInfo {
+            entry: pids.iter().map(|&pid| monitor::ProcInfoEntry { pid, ..Default::default() }).collect(),
+        };
+        let mut m = Model::new();
+        m.ingest(&Sample { times: t(2), payload: Payload::ProcInfo(list(&[1, 2, 3])) });
+        m.ingest(&Sample { times: t(4), payload: Payload::ProcInfo(list(&[1, 3, 7])) });
+        let pids: Vec<u32> = m.procs.iter().map(|p| p.pid).collect();
+        assert_eq!(pids, [1, 3, 7], "new processes appear, exited ones go");
+        assert!(!m.proc_hist.contains_key(&2));
+    }
 }

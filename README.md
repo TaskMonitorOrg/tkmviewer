@@ -38,6 +38,9 @@ a session in a SQLite file that uses the same schema TkmReader writes.
   or the whole session): live, the last interval up to the newest sample.
   Tables and meters show the newest value of each source. Time axes can use
   device system time, device monotonic time or host receive time.
+- Click any chart to pick a time: a line marks it on every chart, and tables
+  and meters show each source's last value at or before it (live too, for
+  up to the last hour). Esc or the × next to "values at" goes back.
 
 ## Build and run
 

@@ -105,6 +105,11 @@ impl Saved {
         self.samples.len()
     }
 
+    /// Every sample of the session, sorted by SystemTime.
+    pub fn samples(&self) -> &[Arc<Sample>] {
+        &self.samples
+    }
+
     /// Chart window from the cursor.
     ///
     /// The cursor is a SystemTime, so for the other clocks it maps through
@@ -128,7 +133,7 @@ impl Saved {
         } else {
             from + interval as f64
         };
-        PlotWindow { src, from, to }
+        PlotWindow { src, from, to, mark: None }
     }
 
     /// Keeps `now` and `hist` in step with the cursor and interval.
@@ -228,6 +233,38 @@ fn tail_at(samples: &[Arc<Sample>], t: u64, since: Option<u64>) -> Vec<Arc<Sampl
     }
     out.reverse();
     out
+}
+
+/// The state at a time picked on a chart: per source, the last sample at or
+/// before `x` on clock `src` (with the one before it, for rates), within
+/// `LOOKBACK_SECS`. A source with no sample by then stays empty.
+///
+/// # Arguments
+/// * `samples` - Oldest first: a saved session, or the live buffer.
+/// * `src` - Clock of `x`.
+/// * `x` - Seconds on `src`, as clicked on a chart.
+pub fn snapshot_on(samples: &[Arc<Sample>], src: TimeSource, x: f64) -> Model {
+    let mut per_kind: HashMap<Discriminant<Payload>, usize> = HashMap::new();
+    let mut out = Vec::new();
+    for s in samples.iter().rev() {
+        let t = s.times.get(src) as f64;
+        if t > x {
+            continue;
+        }
+        if t + (LOOKBACK_SECS as f64) < x {
+            break;
+        }
+        let n = per_kind.entry(discriminant(&s.payload)).or_default();
+        if *n < 2 || matches!(s.payload, Payload::ProcAcct(_)) {
+            *n += 1;
+            out.push(s.clone());
+        }
+    }
+    let mut m = Model::with_caps(SAVED_CAP, SAVED_CAP);
+    for s in out.iter().rev() {
+        m.ingest(s);
+    }
+    m
 }
 
 /// The state for tables and meters: per source, the last sample in
@@ -390,6 +427,16 @@ mod tests {
         let m = snapshot_in(&s, 0, 20);
         assert_eq!(m.cpu.as_ref().and_then(|c| c.cpu.as_ref()).map(|c| c.all), Some(20));
         assert!(m.mem.is_some());
+    }
+
+    #[test]
+    fn snapshot_on_takes_last_sample_at_or_before_the_click() {
+        let s = session();
+        let m = snapshot_on(&s, TimeSource::Monotonic, 42.5);
+        assert_eq!(m.cpu.as_ref().and_then(|c| c.cpu.as_ref()).map(|c| c.all), Some(42));
+        assert!(m.mem.is_some(), "meminfo from 10 s is the last one before 42.5 s");
+        let m = snapshot_on(&s, TimeSource::Monotonic, 5.0);
+        assert!(m.mem.is_none(), "no meminfo yet at 5 s");
     }
 
     #[test]

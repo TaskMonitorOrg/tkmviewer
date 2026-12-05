@@ -6,7 +6,9 @@
 //! Used to check the UI without clicking through it. Related variables:
 //! `TKMVIEWER_SNAPSHOT_SIZE=WxH` (window size), `TKMVIEWER_SNAPSHOT_SESSION`
 //! and `TKMVIEWER_SNAPSHOT_CURSOR` (open a saved session),
-//! `TKMVIEWER_SNAPSHOT_TIME` (time source), `TKMVIEWER_SNAPSHOT_SETTINGS`
+//! `TKMVIEWER_SNAPSHOT_TIME` (time source), `TKMVIEWER_SNAPSHOT_PICK=N` (pick
+//! the time N seconds before the charts' right edge, as a click would),
+//! `TKMVIEWER_SNAPSHOT_SETTINGS`
 //! (open the settings window) and `TKMVIEWER_THEME` (light or dark).
 //!
 //! # See also

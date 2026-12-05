@@ -9,7 +9,7 @@
 //! - egui_extras `TableBuilder` (tables): <https://docs.rs/egui_extras>
 
 use egui::{Color32, CornerRadius, Frame, Margin, RichText, Sense, Stroke, Ui, Vec2};
-use egui_plot::{Corner, GridMark, HoverPosition, Legend, Line, Plot, PlotPoints};
+use egui_plot::{Corner, GridMark, HoverPosition, Legend, Line, Plot, PlotPoints, VLine};
 
 use crate::sample::TimeSource;
 
@@ -534,6 +534,20 @@ pub struct PlotWindow {
     pub from: f64,
     /// Right edge, seconds on `src`.
     pub to: f64,
+    /// Time picked by clicking a chart, drawn as a vertical line on every
+    /// chart; tables and meters then show the values at that time.
+    pub mark: Option<f64>,
+}
+
+/// Id of the frame-temporary slot where [`time_plot`] leaves a click.
+fn plot_click_id() -> egui::Id {
+    egui::Id::unique("tkmviewer_plot_click")
+}
+
+/// The time picked by clicking any [`time_plot`] this frame, on the
+/// charts' clock. Taking it clears it.
+pub fn take_plot_click(ctx: &egui::Context) -> Option<f64> {
+    ctx.data_mut(|d| d.remove_temp::<f64>(plot_click_id()))
 }
 
 /// One line of a [`time_plot`].
@@ -588,7 +602,8 @@ pub fn fmt_axis_time(src: TimeSource, secs: f64) -> String {
 ///
 /// Dragging and zooming are off: the window comes from the top bar (live)
 /// or the timeline (saved). The value axis starts half a label below zero
-/// so its labels don't collide with the time labels.
+/// so its labels don't collide with the time labels. A click picks that
+/// time (see [`take_plot_click`]); `win.mark` draws the picked time.
 ///
 /// # Arguments
 /// * `ui` - Where to add the chart.
@@ -608,7 +623,7 @@ pub fn time_plot(ui: &mut Ui, id: &str, height: f32, win: PlotWindow, y_max: Opt
     let top = y_max.unwrap_or_else(|| nice_ceil(auto_max.max(1e-9) * 1.1));
     let height = if height <= FILL { ui.available_height().max(40.0) } else { height };
     let ui_text_h = ui.text_style_height(&egui::TextStyle::Body);
-    Plot::new(id)
+    let resp = Plot::new(id)
         .height(height)
         .legend(Legend::default().position(Corner::LeftTop).background_alpha(0.6))
         .allow_drag(false)
@@ -632,6 +647,9 @@ pub fn time_plot(ui: &mut Ui, id: &str, height: f32, win: PlotWindow, y_max: Opt
         })
         .show(ui, |pui| {
             pui.set_plot_bounds_x(win.from..=win.to.max(win.from + 1.0));
+            if let Some(x) = win.mark {
+                pui.vline(VLine::new("", x).color(color::yellow()).width(1.5));
+            }
             // Tick labels are centred on their grid line, so the bottom one
             // would hang into the time axis and collide with the first time
             // label. Leave room for half a label below zero.
@@ -645,6 +663,13 @@ pub fn time_plot(ui: &mut Ui, id: &str, height: f32, win: PlotWindow, y_max: Opt
                 pui.line(line);
             }
         });
+    // A click picks that time for every chart and table.
+    if resp.response.clicked()
+        && let Some(p) = resp.response.interact_pointer_pos()
+    {
+        let x = resp.transform.value_from_position(p).x;
+        ui.ctx().data_mut(|d| d.insert_temp(plot_click_id(), x));
+    }
 }
 
 /// Rounds up to 1, 2, 2.5 or 5 times a power of ten, for axis tops.

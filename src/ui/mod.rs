@@ -45,7 +45,7 @@ use egui::{RichText, Ui};
 use crate::client::{self, ClientConfig, ClientEvent, ClientHandle, DeviceTarget, LaneInfo};
 use crate::model::Model;
 use crate::proto::{SCHEMA_VERSION, monitor};
-use crate::sample::{TimeSource, now_secs};
+use crate::sample::{Sample, TimeSource, now_secs};
 use crate::store::{Recorder, SessionRow};
 use timeline::Saved;
 use widgets::{PlotWindow, View, color};
@@ -304,7 +304,32 @@ pub struct TkmApp {
     vs: ViewState,
     /// Screenshot tour, when `TKMVIEWER_SNAPSHOT_DIR` is set.
     tour: Option<snapshot::Tour>,
+    /// Recent live samples, oldest first, so a click on a chart can show
+    /// the values at that time (see [`Self::trim_live_samples`]).
+    live_samples: VecDeque<Arc<Sample>>,
+    /// Time picked by clicking a chart, while one is picked.
+    inspect: Option<Inspect>,
+    /// Screenshot tours: pick this many seconds before the chart's right
+    /// edge once data is there (`TKMVIEWER_SNAPSHOT_PICK`).
+    tour_pick: Option<f64>,
 }
+
+/// A time picked on a chart and the values at that time.
+struct Inspect {
+    /// Clock the time was picked on.
+    src: TimeSource,
+    /// Picked time, seconds on `src`.
+    x: f64,
+    /// What the pick belongs to: saved session id (or `None` live), the
+    /// timeline cursor and the interval. A change drops the pick.
+    key: (Option<i64>, u64, u64),
+    /// Tables and meters at `x` ([`timeline::snapshot_on`]).
+    model: Model,
+}
+
+/// Live samples kept for picking at most this far back, in seconds (on top
+/// of the interval when that is shorter).
+const LIVE_KEEP_SECS: u64 = 3600;
 
 impl TkmApp {
     /// Creates the app: sets up fonts and themes, restores [`Settings`],
@@ -351,6 +376,9 @@ impl TkmApp {
             log: VecDeque::new(),
             vs: ViewState::default(),
             tour: snapshot::Tour::from_env(),
+            live_samples: VecDeque::new(),
+            inspect: None,
+            tour_pick: std::env::var("TKMVIEWER_SNAPSHOT_PICK").ok().and_then(|v| v.parse().ok()),
         };
         app.vs.sessions.dirty = true;
         // Developer aid for the screenshot tour: force the chart clock.
@@ -495,11 +523,17 @@ impl TkmApp {
                     }
                     self.note(format!("session {} started", view.hash), false);
                     self.live = Model::new();
+                    self.live_samples.clear();
+                    self.inspect = None;
                     self.live_session = Some(view);
                     self.conn = ConnState::Live;
                     self.vs.sessions.dirty = true;
                 }
-                ClientEvent::Sample(s) => self.live.ingest(&s),
+                ClientEvent::Sample(s) => {
+                    self.live.ingest(&s);
+                    self.live_samples.push_back(s);
+                    self.trim_live_samples();
+                }
                 ClientEvent::Status(s) => {
                     if s.what == monitor::status::What::Error as i32 {
                         self.note(format!("device error for {}: {}", s.request_id, s.reason), true);
@@ -624,7 +658,55 @@ impl TkmApp {
         } else {
             to - self.settings.window_secs as f64
         };
-        PlotWindow { src, from, to }
+        PlotWindow { src, from, to, mark: None }
+    }
+
+    /// Drops live samples older than the interval (at most
+    /// [`LIVE_KEEP_SECS`]) plus five minutes, the look-back a pick needs to
+    /// find each source's last value.
+    fn trim_live_samples(&mut self) {
+        let keep = match self.settings.window_secs {
+            0 => LIVE_KEEP_SECS,
+            w => w.min(LIVE_KEEP_SECS),
+        } + 300;
+        let newest = self.live_samples.back().map(|s| s.times.monotonic).unwrap_or(0);
+        while self.live_samples.front().is_some_and(|s| s.times.monotonic + keep < newest) {
+            self.live_samples.pop_front();
+        }
+    }
+
+    /// What a pick belongs to (see [`Inspect::key`]).
+    fn inspect_key(&self) -> (Option<i64>, u64, u64) {
+        match &self.saved {
+            Some(s) => (Some(s.row.id), s.cursor, self.settings.window_secs),
+            None => (None, 0, self.settings.window_secs),
+        }
+    }
+
+    /// Picks time `x` (seconds on the current chart clock), clicked on a
+    /// chart: tables and meters then show each source's last value at or
+    /// before it, if there is one.
+    fn pick(&mut self, x: f64) {
+        let src = self.settings.time_source;
+        let model = match &self.saved {
+            Some(s) => timeline::snapshot_on(s.samples(), src, x),
+            None => timeline::snapshot_on(self.live_samples.make_contiguous(), src, x),
+        };
+        // Before the first sample there is nothing to show: keep the values.
+        if model.samples == 0 {
+            return;
+        }
+        self.inspect = Some(Inspect { src, x, key: self.inspect_key(), model });
+    }
+
+    /// Drops the pick when it no longer fits: another clock, interval,
+    /// cursor or session, or (live) the time has scrolled out of the chart.
+    fn check_pick(&mut self, win: &PlotWindow) {
+        let key = self.inspect_key();
+        let src = self.settings.time_source;
+        if self.inspect.as_ref().is_some_and(|i| i.src != src || i.key != key || i.x < win.from || i.x > win.to) {
+            self.inspect = None;
+        }
     }
 
     /// Top bar: tabs, time source and window combo boxes, connect and
@@ -722,6 +804,21 @@ impl TkmApp {
         if !connected && self.vs.sessions.dirty {
             self.vs.sessions.refresh(&self.settings.db_path);
         }
+        let pick = self.inspect.as_ref().map(|i| (i.src, i.x));
+        let live = self.saved.is_none();
+        let mut clear_pick = false;
+        // Shown while a chart time is picked: when, and how to go back.
+        let pick_badge = |ui: &mut Ui, clear: &mut bool| {
+            if let Some((src, x)) = pick {
+                ui.separator();
+                ui.label(RichText::new(format!("values at {}", widgets::fmt_axis_time(src, x))).strong().color(color::yellow()))
+                    .on_hover_text("Tables and meters show each source's last value at or before the time picked on a chart");
+                let back = if live { "Back to latest values (Esc)" } else { "Back to the values at the interval end (Esc)" };
+                if ui.small_button("×").on_hover_text(back).clicked() {
+                    *clear = true;
+                }
+            }
+        };
         {
             let (model, view) = self.model();
             ui.horizontal_wrapped(|ui| {
@@ -762,6 +859,7 @@ impl TkmApp {
                     ui.label(RichText::new(format!("session {}", v.hash)).color(color::dim()));
                     ui.label(RichText::new(format!("{} cores", v.core_count)).color(color::dim()));
                     ui.label(RichText::new(format!("{} samples", sv.sample_count())).color(color::dim()));
+                    pick_badge(ui, &mut clear_pick);
                     return;
                 }
                 widgets::mode_icon(ui, widgets::Mode::Live);
@@ -787,7 +885,11 @@ impl TkmApp {
                     let age = now_secs().saturating_sub(t.receive);
                     ui.label(RichText::new(format!("{} samples, last {} s ago", model.samples, age)).color(color::dim()));
                 }
+                pick_badge(ui, &mut clear_pick);
             });
+        }
+        if clear_pick {
+            self.inspect = None;
         }
         let interval = self.settings.window_secs;
         if let Some(s) = &mut self.saved {
@@ -1007,6 +1109,9 @@ impl TkmApp {
         if ctx.memory(|m| m.focused().is_some()) {
             return;
         }
+        if self.inspect.is_some() && !self.show_settings && !self.show_connect && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            self.inspect = None;
+        }
         ctx.input(|i| {
             for t in Tab::ALL {
                 if i.key_pressed(t.key()) {
@@ -1086,7 +1191,16 @@ impl eframe::App for TkmApp {
         if let Some(s) = &mut self.saved {
             s.update(self.settings.window_secs, &ctx);
         }
-        let win = self.window();
+        let mut win = self.window();
+        // Picked once the tour has waited for a fair amount of data.
+        if self.model().0.samples >= 150
+            && self.saved.as_ref().is_none_or(|s| !s.is_building())
+            && let Some(off) = self.tour_pick.take()
+        {
+            self.pick(win.to - off);
+        }
+        self.check_pick(&win);
+        win.mark = self.inspect.as_ref().map(|i| i.x);
         let tab = self.settings.tab;
         let mut open_row = None;
         let connected = self.is_connected();
@@ -1094,6 +1208,10 @@ impl eframe::App for TkmApp {
             let v = match &self.saved {
                 Some(s) => View { now: &s.now, hist: &s.hist, win },
                 None => View { now: &self.live, hist: &self.live, win },
+            };
+            let v = match &self.inspect {
+                Some(i) => View { now: &i.model, ..v },
+                None => v,
             };
             match tab {
                 Tab::Overview => overview::show(ui, &v, &mut self.vs),
@@ -1109,6 +1227,9 @@ impl eframe::App for TkmApp {
         });
         if let Some(row) = open_row {
             self.open_saved(row, &ctx);
+        }
+        if let Some(x) = widgets::take_plot_click(&ctx) {
+            self.pick(x);
         }
 
         self.connect_window(&ctx);
