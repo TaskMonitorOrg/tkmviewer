@@ -176,22 +176,20 @@ pub fn show(ui: &mut Ui, v: &View, st: &mut State) {
         ui.separator();
         {
             ui.label(RichText::new(format!("{} processes in selected context", sel_procs.len())).color(color::accent_text()));
-            egui::ScrollArea::vertical().show(ui, |ui| {
-                egui::Grid::new("ctx_proc_grid").striped(true).num_columns(4).spacing([16.0, 2.0]).show(ui, |ui| {
-                    for h in ["PID", "Name", "CPU%", "RSS"] {
-                        ui.label(RichText::new(h).strong().color(color::dim()));
-                    }
-                    ui.end_row();
-                    let mut v = sel_procs.clone();
-                    v.sort_by_key(|p| std::cmp::Reverse(p.cpu_percent));
-                    for p in v {
-                        ui.label(RichText::new(p.pid.to_string()).monospace());
-                        ui.label(RichText::new(&p.comm).monospace());
-                        ui.label(RichText::new(p.cpu_percent.to_string()).monospace());
-                        ui.label(RichText::new(w::fmt_kb(p.mem_rss)).monospace());
-                        ui.end_row();
-                    }
-                });
+            // Fills the width: Name takes the spare room, the other columns
+            // fit their content; rows scroll in the height that is left.
+            let mut v = sel_procs.clone();
+            v.sort_by_key(|p| std::cmp::Reverse(p.cpu_percent));
+            let h = ui.available_height().max(60.0);
+            w::stretch_table_at(ui, "ctx_procs", 1, &["PID", "Name", "CPU%", "RSS"], 4, v.len(), Some(h), |ui, r, c| {
+                let p = v[r];
+                let text = match c {
+                    0 => p.pid.to_string(),
+                    1 => p.comm.clone(),
+                    2 => p.cpu_percent.to_string(),
+                    _ => w::fmt_kb(p.mem_rss),
+                };
+                ui.label(RichText::new(text).monospace());
             });
         }
     }

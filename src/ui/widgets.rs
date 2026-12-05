@@ -308,6 +308,47 @@ pub fn mode_icon(ui: &mut Ui, mode: Mode) -> egui::Response {
     })
 }
 
+/// Connect/disconnect toggle: a button with a painted plug and socket.
+///
+/// Off, the plug sits apart from the socket; on, the button shows as
+/// selected and the plug is in the socket. The caller attaches the tooltip
+/// that says what a click will do.
+///
+/// # Arguments
+/// * `ui` - Where to add the button.
+/// * `on` - True while connected (or reconnecting).
+///
+/// # Returns
+/// The button's response; `clicked()` means the user wants to flip it.
+pub fn connect_toggle(ui: &mut Ui, on: bool) -> egui::Response {
+    let h = ui.spacing().interact_size.y;
+    let resp = ui.add(egui::Button::new("").selected(on).min_size(Vec2::new(h * 1.6, h)));
+    let rect = resp.rect;
+    let color = ui.style().interact_selectable(&resp, on).fg_stroke.color;
+    let p = ui.painter();
+    let s = h * 0.62; // icon height
+    let stroke = Stroke::new((s * 0.11).max(1.4), color);
+    let c = rect.center();
+    let gap = if on { 0.0 } else { s * 0.32 };
+    // Plug: cable from the left, a body, two prongs pointing right.
+    let body_r = egui::pos2(c.x - gap / 2.0 - s * 0.30, c.y);
+    let body = egui::Rect::from_min_max(egui::pos2(body_r.x - s * 0.40, c.y - s * 0.30), egui::pos2(body_r.x, c.y + s * 0.30));
+    p.rect_filled(body, s * 0.08, color);
+    p.line_segment([egui::pos2(body.left() - s * 0.35, c.y), egui::pos2(body.left(), c.y)], stroke);
+    for dy in [-0.14, 0.14] {
+        let y = c.y + s * dy;
+        p.line_segment([egui::pos2(body.right(), y), egui::pos2(body.right() + s * 0.30, y)], stroke);
+    }
+    // Socket: an open box facing left, the cable leaving to the right.
+    let sock_l = c.x + gap / 2.0;
+    let sock = egui::Rect::from_min_max(egui::pos2(sock_l, c.y - s * 0.34), egui::pos2(sock_l + s * 0.36, c.y + s * 0.34));
+    p.line_segment([sock.left_top(), sock.right_top()], stroke);
+    p.line_segment([sock.right_top(), sock.right_bottom()], stroke);
+    p.line_segment([sock.right_bottom(), sock.left_bottom()], stroke);
+    p.line_segment([egui::pos2(sock.right(), c.y), egui::pos2(sock.right() + s * 0.35, c.y)], stroke);
+    resp
+}
+
 /// A file path as a monospace label that fits a width.
 ///
 /// Shows the whole path when it fits, else `.../` plus as many trailing

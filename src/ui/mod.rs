@@ -666,12 +666,19 @@ impl TkmApp {
                 {
                     self.show_settings = true;
                 }
-                if self.is_connected() {
-                    if ui.button("Disconnect").clicked() {
+                let connected = self.is_connected();
+                let t = &self.settings.target;
+                let tip = match &self.conn {
+                    _ if !connected => "Not connected. Click to open the connect dialog and start a live session.".to_string(),
+                    ConnState::Connecting(_) => format!("Connecting to {}:{}. Click to stop trying.", t.address, t.port),
+                    _ => format!("Connected to {}:{}. Click to disconnect; the recorded session is kept.", t.address, t.port),
+                };
+                if widgets::connect_toggle(ui, connected).on_hover_text(tip).clicked() {
+                    if connected {
                         self.disconnect();
+                    } else {
+                        self.show_connect = true;
                     }
-                } else if ui.button("Connect…").clicked() {
-                    self.show_connect = true;
                 }
                 ui.separator();
                 let cur = WINDOWS.iter().find(|w| w.0 == self.settings.window_secs).map(|w| w.1).unwrap_or("custom");
@@ -1055,6 +1062,10 @@ impl eframe::App for TkmApp {
                 self.settings.tab = tab;
                 if tab == Tab::Processes && self.vs.procs.selected.is_none() {
                     self.vs.procs.selected = self.model().0.procs.iter().max_by_key(|p| p.cpu_percent).map(|p| p.pid);
+                }
+                // Show the processes of the busiest context too.
+                if tab == Tab::Contexts && self.vs.contexts.selected.is_none() {
+                    self.vs.contexts.selected = self.model().0.contexts.iter().max_by_key(|c| c.total_cpu_percent).map(|c| c.ctx_id);
                 }
             }
 
