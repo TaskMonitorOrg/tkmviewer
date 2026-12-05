@@ -46,7 +46,10 @@ pub fn show(ui: &mut Ui, db_path: &mut PathBuf, live_hash: Option<&str>, connect
     let mut open = None;
     ui.horizontal(|ui| {
         ui.label(RichText::new("Database").color(color::dim()));
-        ui.label(RichText::new(db_path.display().to_string()).monospace());
+        // The path gets what the buttons leave; long paths keep their tail.
+        let sp = ui.spacing().item_spacing.x;
+        let buttons = w::button_width(ui, "Refresh") + w::button_width(ui, "Open database…") + 3.0 * sp;
+        w::path_label(ui, db_path, (ui.available_width() - buttons).max(40.0));
         if ui.button("Refresh").clicked() {
             st.refresh(db_path);
         }
@@ -87,17 +90,13 @@ pub fn show(ui: &mut Ui, db_path: &mut PathBuf, live_hash: Option<&str>, connect
 
     TableBuilder::new(ui)
         .striped(true)
-        .resizable(true)
+        .cell_margin(w::TABLE_CELL_MARGIN)
         .sense(egui::Sense::click())
         .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
-        .column(Column::initial(50.0))
-        .column(Column::initial(240.0).clip(true))
-        .column(Column::initial(220.0).clip(true))
-        .column(Column::initial(180.0).clip(true))
-        .column(Column::initial(50.0))
-        .column(Column::initial(160.0))
-        .column(Column::initial(100.0))
-        .column(Column::remainder())
+        // The session name takes the spare width; the rest fit their content.
+        .column(Column::auto())
+        .column(Column::remainder().at_least(80.0).clip(true))
+        .columns(Column::auto(), 6)
         .header(22.0, |mut h| {
             for t in ["Id", "Name", "Device", "Hash", "Cores", "Started", "Duration", "State"] {
                 h.col(|ui| {

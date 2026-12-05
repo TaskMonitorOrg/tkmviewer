@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#22344d"/>
+      <stop offset="1" stop-color="#0d1520"/>
+    </linearGradient>
+    <linearGradient id="area" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#38c8ff" stop-opacity="0.55"/>
+      <stop offset="1" stop-color="#38c8ff" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="load" gradientUnits="userSpaceOnUse" x1="150" y1="0" x2="874" y2="0">
+      <stop offset="0" stop-color="#34c759"/>
+      <stop offset="0.55" stop-color="#ffcc00"/>
+      <stop offset="1" stop-color="#ff3b30"/>
+    </linearGradient>
+  </defs>
+  <rect width="1024" height="1024" rx="224" fill="url(#bg)"/>
+  <g stroke="#ffffff" stroke-opacity="0.09" stroke-width="6">
+    <path d="M150 200H874M150 367H874M150 534H874M150 700H874"/>
+    <path d="M331 200V700M512 200V700M693 200V700"/>
+  </g>
+  <path d="M150 600L290 520L400 575L520 320L640 430L760 290L874 350V700H150Z" fill="url(#area)"/>
+  <path d="M150 600L290 520L400 575L520 320L640 430L760 290L874 350" fill="none" stroke="#5fd7ff" stroke-width="44" stroke-linecap="round" stroke-linejoin="round"/>
+  <rect x="150" y="790" width="724" height="70" rx="35" fill="#ffffff" fill-opacity="0.12"/>
+  <rect x="150" y="790" width="507" height="70" rx="35" fill="url(#load)"/>
+</svg>

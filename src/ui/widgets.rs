@@ -177,6 +177,35 @@ pub fn panel_h<R>(ui: &mut Ui, title: &str, height: f32, add: impl FnOnce(&mut U
         .inner
 }
 
+/// `path` as a label that fits in `max_w`: the whole path when it fits,
+/// else ".../" plus as many trailing components as fit (at least the file
+/// name). The full path shows on hover.
+pub fn path_label(ui: &mut Ui, path: &std::path::Path, max_w: f32) -> egui::Response {
+    let full = path.display().to_string();
+    let font = egui::TextStyle::Monospace.resolve(ui.style());
+    let width = |t: &str| ui.painter().layout_no_wrap(t.to_owned(), font.clone(), Color32::WHITE).size().x;
+    let mut shown = full.clone();
+    if width(&full) > max_w {
+        let sep = std::path::MAIN_SEPARATOR;
+        let parts: Vec<String> = path.iter().map(|p| p.to_string_lossy().into_owned()).filter(|p| p != &sep.to_string()).collect();
+        shown = parts.last().cloned().unwrap_or_default();
+        for k in 1..parts.len() {
+            let t = format!("...{sep}{}", parts[parts.len() - k..].join(&sep.to_string()));
+            if width(&t) > max_w {
+                break;
+            }
+            shown = t;
+        }
+    }
+    ui.add(egui::Label::new(RichText::new(shown).monospace()).truncate()).on_hover_text(full)
+}
+
+/// Width of a button with this text, for laying out a row before adding it.
+pub fn button_width(ui: &Ui, text: &str) -> f32 {
+    let font = egui::TextStyle::Button.resolve(ui.style());
+    ui.painter().layout_no_wrap(text.to_owned(), font, Color32::WHITE).size().x + 2.0 * ui.spacing().button_padding.x
+}
+
 /// Table whose first column takes the spare width while the other columns
 /// keep the width of their content (see `stretch_table_at`). `max_h` makes the rows scroll inside
 /// that height; without it the table is as tall as its rows.

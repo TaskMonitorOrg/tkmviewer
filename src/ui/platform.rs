@@ -40,7 +40,7 @@ pub fn native_options() -> eframe::NativeOptions {
     let mut viewport = egui::ViewportBuilder::default()
         .with_title("TkmViewer")
         .with_app_id(APP_ID)
-        .with_icon(Arc::new(icon(256)))
+        .with_icon(Arc::new(icon()))
         .with_inner_size([1360.0, 880.0])
         .with_min_inner_size([900.0, 600.0]);
     if OS == Os::MacOs {
@@ -316,56 +316,13 @@ fn linux_accent() -> Option<Color32> {
     (p.len() >= 3).then(|| g(p[0], p[1], p[2]))
 }
 
-/// App icon drawn in code: a rounded square with a CPU-load polyline, so no
-/// image assets are needed.
-pub fn icon(size: u32) -> egui::IconData {
-    let s = size as f32;
-    let mut rgba = vec![0u8; (size * size * 4) as usize];
-    let radius = s * 0.22;
-    let pts: [(f32, f32); 6] = [(0.16, 0.66), (0.33, 0.52), (0.47, 0.60), (0.62, 0.30), (0.74, 0.44), (0.86, 0.36)];
-    let seg_dist = |x: f32, y: f32| {
-        pts.windows(2)
-            .map(|w| {
-                let (ax, ay, bx, by) = (w[0].0 * s, w[0].1 * s, w[1].0 * s, w[1].1 * s);
-                let (dx, dy) = (bx - ax, by - ay);
-                let t = (((x - ax) * dx + (y - ay) * dy) / (dx * dx + dy * dy)).clamp(0.0, 1.0);
-                ((x - ax - t * dx).powi(2) + (y - ay - t * dy).powi(2)).sqrt()
-            })
-            .fold(f32::MAX, f32::min)
+/// Window icon, from the masters in assets/icon (see build.sh there). macOS
+/// gets the variant drawn on Apple's icon grid so it sits right in the Dock.
+pub fn icon() -> egui::IconData {
+    let png: &[u8] = if OS == Os::MacOs {
+        include_bytes!("../../assets/icon/png/tkmviewer-macos-512.png")
+    } else {
+        include_bytes!("../../assets/icon/png/tkmviewer-256.png")
     };
-    for y in 0..size {
-        for x in 0..size {
-            let (fx, fy) = (x as f32 + 0.5, y as f32 + 0.5);
-            // Rounded-square coverage with a one-pixel soft edge.
-            let qx = (fx - s / 2.0).abs() - (s / 2.0 - radius - s * 0.04);
-            let qy = (fy - s / 2.0).abs() - (s / 2.0 - radius - s * 0.04);
-            let d = (qx.max(0.0).powi(2) + qy.max(0.0).powi(2)).sqrt() + qx.max(qy).min(0.0) - radius;
-            let cover = (0.5 - d).clamp(0.0, 1.0);
-            if cover <= 0.0 {
-                continue;
-            }
-            // Vertical gradient background.
-            let t = fy / s;
-            let mut c = [(0x1c as f32 + 0x10 as f32 * t), (0x2a as f32 + 0x08 as f32 * t), (0x3c as f32 - 0x08 as f32 * t)];
-            // Faint grid.
-            if (fy / s * 5.0).fract() < 0.012 * 5.0 && fy > s * 0.18 && fy < s * 0.82 {
-                c = [c[0] + 18.0, c[1] + 22.0, c[2] + 26.0];
-            }
-            // The load line with a glow.
-            let ld = seg_dist(fx, fy);
-            let line = (s * 0.035 - ld + 0.5).clamp(0.0, 1.0);
-            let glow = (1.0 - ld / (s * 0.12)).clamp(0.0, 1.0).powi(2) * 0.35;
-            let lc = [0x5f as f32, 0xd7 as f32, 0xff as f32];
-            for k in 0..3 {
-                c[k] = c[k] + (lc[k] - c[k]) * glow;
-                c[k] = c[k] + (lc[k] - c[k]) * line;
-            }
-            let i = ((y * size + x) * 4) as usize;
-            rgba[i] = c[0] as u8;
-            rgba[i + 1] = c[1] as u8;
-            rgba[i + 2] = c[2] as u8;
-            rgba[i + 3] = (cover * 255.0) as u8;
-        }
-    }
-    egui::IconData { rgba, width: size, height: size }
+    eframe::icon_data::from_png_bytes(png).unwrap_or_default()
 }

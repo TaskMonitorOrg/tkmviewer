@@ -68,9 +68,32 @@ X11):
 - Rendering through wgpu (Metal, Direct3D 12 or Vulkan). Window size and
   position are restored on the next start.
 - Linux: the Wayland `app_id` is `tkmviewer`; install
-  `packaging/linux/tkmviewer.desktop` so the compositor shows the right name.
+  `packaging/linux/tkmviewer.desktop` so the compositor shows the right name
+  and icon (see Icons below).
 
 `TKMVIEWER_THEME=light` or `dark` overrides the OS theme.
+
+### Icons
+
+`assets/icon` holds the application icon. `tkmviewer.svg` (full bleed) and
+`tkmviewer-macos.svg` (Apple's icon grid) are the masters; `build.sh`
+regenerates everything else from them (needs `rsvg-convert`; `iconutil` for
+the `.icns`).
+
+- Window icon: embedded in the binary on every platform.
+- Windows: `tkmviewer.ico` is embedded in `tkmviewer.exe` by `build.rs`.
+- macOS: `tkmviewer.icns`, used by `cargo bundle` for `TkmViewer.app`.
+- Linux: install the PNGs into the hicolor theme next to the desktop file:
+
+  ```sh
+  for s in 16 24 32 48 64 128 256 512; do
+      install -Dm644 assets/icon/png/tkmviewer-$s.png \
+          ~/.local/share/icons/hicolor/${s}x${s}/apps/tkmviewer.png
+  done
+  install -Dm644 assets/icon/tkmviewer.svg ~/.local/share/icons/hicolor/scalable/apps/tkmviewer.svg
+  install -Dm644 packaging/linux/tkmviewer.desktop ~/.local/share/applications/tkmviewer.desktop
+  ```
+- Web: `favicon.ico` (16, 32, 48) and `favicon.svg`.
 
 ### Trying it without a device
 

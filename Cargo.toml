@@ -34,6 +34,16 @@ env_logger = "0.11"
 
 [build-dependencies]
 prost-build = "0.14"
+# Embeds the application icon into tkmviewer.exe (Windows targets only).
+winresource = "0.1"
+
+# Used by `cargo bundle` to make TkmViewer.app (macOS) and .deb packages.
+[package.metadata.bundle]
+name = "TkmViewer"
+identifier = "org.taskmonitor.tkmviewer"
+icon = ["assets/icon/tkmviewer.icns", "assets/icon/png/tkmviewer-32.png", "assets/icon/png/tkmviewer-128.png", "assets/icon/png/tkmviewer-256.png", "assets/icon/png/tkmviewer-512.png"]
+category = "public.app-category.developer-tools"
+short_description = "Live viewer and recorder for TaskMonitor devices"
 
 [profile.release]
 opt-level = 3

@@ -466,7 +466,7 @@ impl TkmApp {
                     .response
                     .on_hover_text("Clock for the chart time axis. Monotonic shows the device's raw CLOCK_MONOTONIC seconds.");
                 if captions {
-                    ui.label(RichText::new("Time source").color(color::dim()));
+                    ui.label(RichText::new("Time Source").color(color::dim()));
                 }
             });
         });
@@ -638,7 +638,8 @@ impl TkmApp {
                     ui.end_row();
                     ui.label("Database");
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new(self.settings.db_path.display().to_string()).monospace().small());
+                        let change = widgets::button_width(ui, "Change…") + ui.spacing().item_spacing.x;
+                        widgets::path_label(ui, &self.settings.db_path, (ui.available_width() - change).max(40.0));
                         if ui.small_button("Change…").clicked()
                             && let Some(p) = rfd::FileDialog::new()
                                 .add_filter("SQLite database", &["db", "sqlite", "sqlite3"])
