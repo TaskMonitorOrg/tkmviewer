@@ -3,10 +3,11 @@
 use egui::{RichText, Ui};
 
 use super::processes::kv;
-use super::widgets::{self as w, PlotWindow, Series, color, panel, time_plot};
-use crate::model::{Model, VM_FIELDS, vm_values};
+use super::widgets::{self as w, Series, View, color, panel, time_plot};
+use crate::model::{VM_FIELDS, vm_values};
 
-pub fn show(ui: &mut Ui, m: &Model, win: PlotWindow) {
+pub fn show(ui: &mut Ui, v: &View) {
+    let (m, hm, win) = (v.now, v.hist, v.win);
     egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
         ui.columns(2, |c| {
             panel(&mut c[0], "Memory breakdown", |ui| {
@@ -14,15 +15,15 @@ pub fn show(ui: &mut Ui, m: &Model, win: PlotWindow) {
                     ui,
                     "mem_breakdown",
                     220.0,
-                    win,
+                    v.fast,
                     None,
                     "MiB",
                     vec![
-                        Series::new("available", color::GREEN, m.mem_avail_mb.points(win.src, win.from)),
-                        Series::new("cached", color::CYAN, m.mem_cached_mb.points(win.src, win.from)),
-                        Series::new("active", color::PURPLE, m.mem_active_mb.points(win.src, win.from)),
-                        Series::new("inactive", color::BLUE, m.mem_inactive_mb.points(win.src, win.from)),
-                        Series::new("slab", color::ORANGE, m.mem_slab_mb.points(win.src, win.from)),
+                        Series::new("available", color::GREEN, hm.mem_avail_mb.points_in(v.fast.src, v.fast.from, v.fast.to)),
+                        Series::new("cached", color::CYAN, hm.mem_cached_mb.points_in(v.fast.src, v.fast.from, v.fast.to)),
+                        Series::new("active", color::PURPLE, hm.mem_active_mb.points_in(v.fast.src, v.fast.from, v.fast.to)),
+                        Series::new("inactive", color::BLUE, hm.mem_inactive_mb.points_in(v.fast.src, v.fast.from, v.fast.to)),
+                        Series::new("slab", color::ORANGE, hm.mem_slab_mb.points_in(v.fast.src, v.fast.from, v.fast.to)),
                     ],
                 );
             });
@@ -38,11 +39,11 @@ pub fn show(ui: &mut Ui, m: &Model, win: PlotWindow) {
                     None,
                     "/s",
                     vec![
-                        Series::new("major faults", color::RED, m.vm_majfault.points(win.src, win.from)),
-                        Series::new("swap in", color::ORANGE, m.vm_swpin.points(win.src, win.from)),
-                        Series::new("swap out", color::YELLOW, m.vm_swpout.points(win.src, win.from)),
-                        Series::new("page in", color::CYAN, m.vm_pgin.points(win.src, win.from)),
-                        Series::new("page out", color::PURPLE, m.vm_pgout.points(win.src, win.from)),
+                        Series::new("major faults", color::RED, hm.vm_majfault.points_in(win.src, win.from, win.to)),
+                        Series::new("swap in", color::ORANGE, hm.vm_swpin.points_in(win.src, win.from, win.to)),
+                        Series::new("swap out", color::YELLOW, hm.vm_swpout.points_in(win.src, win.from, win.to)),
+                        Series::new("page in", color::CYAN, hm.vm_pgin.points_in(win.src, win.from, win.to)),
+                        Series::new("page out", color::PURPLE, hm.vm_pgout.points_in(win.src, win.from, win.to)),
                     ],
                 );
             });
@@ -87,8 +88,8 @@ pub fn show(ui: &mut Ui, m: &Model, win: PlotWindow) {
                 let vals = vm_values(vm);
                 egui::ScrollArea::vertical().id_salt("vm").max_height(420.0).show(ui, |ui| {
                     egui::Grid::new("vmstat").num_columns(3).striped(true).spacing([16.0, 2.0]).show(ui, |ui| {
-                        for h in ["Counter", "Total", "Rate/s"] {
-                            ui.label(RichText::new(h).strong().color(color::DIM));
+                        for hd in ["Counter", "Total", "Rate/s"] {
+                            ui.label(RichText::new(hd).strong().color(color::DIM));
                         }
                         ui.end_row();
                         for k in 0..32 {

@@ -2,10 +2,13 @@
 
 use egui::{RichText, Ui};
 
-use super::widgets::{self as w, PlotWindow, Series, color, panel, time_plot};
-use crate::model::Model;
+use super::widgets::{self as w, Series, View, color, panel, time_plot};
+use crate::model::{DiskState, Series as Hist};
 
-pub fn show(ui: &mut Ui, m: &Model, win: PlotWindow) {
+pub fn show(ui: &mut Ui, v: &View) {
+    let (m, hm, win) = (v.now, v.hist, v.win);
+    let none = Hist::default();
+    let hdisk = |n: &str, f: fn(&DiskState) -> &Hist| hm.disks.get(n).map(f).unwrap_or(&none).points_in(win.src, win.from, win.to);
     egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
         // Busiest disks first in the charts.
         let mut disks: Vec<_> = m.disks.iter().collect();
@@ -19,15 +22,15 @@ pub fn show(ui: &mut Ui, m: &Model, win: PlotWindow) {
                 let s = top
                     .iter()
                     .enumerate()
-                    .map(|(i, (n, d))| Series::new(n.as_str(), color::SERIES[i % 8], d.busy.points(win.src, win.from)))
+                    .map(|(i, (n, _))| Series::new(n.as_str(), color::SERIES[i % 8], hdisk(n, |d| &d.busy)))
                     .collect();
                 time_plot(ui, "disk_busy", 200.0, win, Some(100.0), "%", s);
             });
             panel(&mut c[1], "Disk operations per second (reads + writes)", |ui| {
                 let mut s = Vec::new();
-                for (i, (n, d)) in top.iter().enumerate() {
-                    s.push(Series::new(n.as_str(), color::SERIES[i % 8], d.reads.points(win.src, win.from)));
-                    let mut wr = Series::new(n.as_str(), color::SERIES[i % 8], d.writes.points(win.src, win.from));
+                for (i, (n, _)) in top.iter().enumerate() {
+                    s.push(Series::new(n.as_str(), color::SERIES[i % 8], hdisk(n, |d| &d.reads)));
+                    let mut wr = Series::new(n.as_str(), color::SERIES[i % 8], hdisk(n, |d| &d.writes));
                     wr.fill = true;
                     s.push(wr);
                 }
@@ -72,11 +75,11 @@ pub fn show(ui: &mut Ui, m: &Model, win: PlotWindow) {
                 ui.label(RichText::new("No wireless interfaces reported.").color(color::DIM));
                 return;
             }
-            let s = m
+            let s = hm
                 .wlan
                 .iter()
                 .enumerate()
-                .map(|(i, (n, st))| Series::new(n.as_str(), color::SERIES[i % 8], st.link.points(win.src, win.from)))
+                .map(|(i, (n, st))| Series::new(n.as_str(), color::SERIES[i % 8], st.link.points_in(win.src, win.from, win.to)))
                 .collect();
             time_plot(ui, "wlan_link", 160.0, win, None, "", s);
             egui::Grid::new("wlan").num_columns(11).striped(true).spacing([16.0, 3.0]).show(ui, |ui| {

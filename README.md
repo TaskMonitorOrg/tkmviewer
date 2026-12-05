@@ -28,8 +28,14 @@ a session in a SQLite file that uses the same schema TkmReader writes.
   - *Disks & Net*: per-disk busy % and ops/s, wireless link quality.
   - *Sessions*: sessions in the database; open one to browse it with the same
     views, or delete it. Databases recorded by `tkmreader` open here too.
-- Time axis can use device system time, device monotonic time or host receive
-  time; plot window from 1 min to the whole session.
+- **Saved sessions with a timeline.** When no live session is running, the
+  session picker under the tabs opens any recorded session. A timeline strip
+  shows CPU total over the whole session on the device's SystemTime; click or
+  drag it (or use the step buttons) to pick a point. Tables and meters show the
+  values at that point, and charts show the selected interval starting there.
+- Live CPU and memory charts always show the last 10 s; other live charts use
+  the window selector (10 s to the whole session). Live time axes can use
+  device system time, device monotonic time or host receive time.
 
 ## Build and run
 

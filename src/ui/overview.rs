@@ -3,10 +3,11 @@
 use egui::{RichText, Ui};
 
 use super::ViewState;
-use super::widgets::{self as w, PlotWindow, Series, color, panel, time_plot};
+use super::widgets::{self as w, PlotWindow, Series, View, color, panel, time_plot};
 use crate::model::Model;
 
-pub fn show(ui: &mut Ui, m: &Model, win: PlotWindow, _vs: &mut ViewState) {
+pub fn show(ui: &mut Ui, v: &View, _vs: &mut ViewState) {
+    let (m, hm, win) = (v.now, v.hist, v.win);
     if m.samples == 0 {
         ui.centered_and_justified(|ui| {
             ui.label(RichText::new("Waiting for data…").color(color::DIM).size(18.0));
@@ -15,21 +16,21 @@ pub fn show(ui: &mut Ui, m: &Model, win: PlotWindow, _vs: &mut ViewState) {
     }
     egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
         let h = ((ui.available_height() - 40.0) / 3.0).clamp(150.0, 320.0);
-        cpu_box(ui, m, win, h);
+        cpu_box(ui, m, hm, v.fast, h);
         ui.add_space(6.0);
         ui.columns(2, |c| {
-            mem_box(&mut c[0], m, win, h);
-            pressure_box(&mut c[1], m, win, h);
+            mem_box(&mut c[0], m, hm, v.fast, h);
+            pressure_box(&mut c[1], m, hm, win, h);
         });
         ui.add_space(6.0);
         ui.columns(2, |c| {
             top_procs_box(&mut c[0], m, h);
-            io_box(&mut c[1], m, win, h);
+            io_box(&mut c[1], m, hm, win, h);
         });
     });
 }
 
-fn cpu_box(ui: &mut Ui, m: &Model, win: PlotWindow, h: f32) {
+fn cpu_box(ui: &mut Ui, m: &Model, hm: &Model, win: PlotWindow, h: f32) {
     let total = m.cpu.as_ref().and_then(|c| c.cpu.as_ref()).map(|c| c.all).unwrap_or(0);
     panel(ui, &format!("CPU  {total}%"), |ui| {
         ui.horizontal_top(|ui| {
@@ -43,10 +44,10 @@ fn cpu_box(ui: &mut Ui, m: &Model, win: PlotWindow, h: f32) {
                     Some(100.0),
                     "%",
                     vec![
-                        Series::new("total", color::CYAN, m.cpu_total.all.points(win.src, win.from)).filled(),
-                        Series::new("user", color::GREEN, m.cpu_total.usr.points(win.src, win.from)),
-                        Series::new("system", color::RED, m.cpu_total.sys.points(win.src, win.from)),
-                        Series::new("iowait", color::YELLOW, m.cpu_total.iow.points(win.src, win.from)),
+                        Series::new("total", color::CYAN, hm.cpu_total.all.points_in(win.src, win.from, win.to)).filled(),
+                        Series::new("user", color::GREEN, hm.cpu_total.usr.points_in(win.src, win.from, win.to)),
+                        Series::new("system", color::RED, hm.cpu_total.sys.points_in(win.src, win.from, win.to)),
+                        Series::new("iowait", color::YELLOW, hm.cpu_total.iow.points_in(win.src, win.from, win.to)),
                     ],
                 );
             });
@@ -81,7 +82,7 @@ fn cpu_box(ui: &mut Ui, m: &Model, win: PlotWindow, h: f32) {
     });
 }
 
-fn mem_box(ui: &mut Ui, m: &Model, win: PlotWindow, h: f32) {
+fn mem_box(ui: &mut Ui, m: &Model, hm: &Model, win: PlotWindow, h: f32) {
     panel(ui, "Memory", |ui| {
         if let Some(mem) = &m.mem {
             let used = mem.mem_total.saturating_sub(mem.mem_available);
@@ -100,14 +101,14 @@ fn mem_box(ui: &mut Ui, m: &Model, win: PlotWindow, h: f32) {
             Some(100.0),
             "%",
             vec![
-                Series::new("mem used", color::PURPLE, m.mem_used_pct.points(win.src, win.from)).filled(),
-                Series::new("swap used", color::ORANGE, m.swap_used_pct.points(win.src, win.from)),
+                Series::new("mem used", color::PURPLE, hm.mem_used_pct.points_in(win.src, win.from, win.to)).filled(),
+                Series::new("swap used", color::ORANGE, hm.swap_used_pct.points_in(win.src, win.from, win.to)),
             ],
         );
     });
 }
 
-fn pressure_box(ui: &mut Ui, m: &Model, win: PlotWindow, h: f32) {
+fn pressure_box(ui: &mut Ui, m: &Model, hm: &Model, win: PlotWindow, h: f32) {
     panel(ui, "Pressure (PSI avg10)", |ui| {
         if let Some(p) = &m.psi {
             let v = |d: &Option<crate::proto::monitor::PsiData>| d.as_ref().map(|d| d.avg10 as f64).unwrap_or(0.0);
@@ -125,9 +126,9 @@ fn pressure_box(ui: &mut Ui, m: &Model, win: PlotWindow, h: f32) {
             None,
             "%",
             vec![
-                Series::new("cpu some", color::CYAN, m.psi_cpu_some.points(win.src, win.from)),
-                Series::new("mem some", color::PURPLE, m.psi_mem_some.points(win.src, win.from)),
-                Series::new("io some", color::ORANGE, m.psi_io_some.points(win.src, win.from)),
+                Series::new("cpu some", color::CYAN, hm.psi_cpu_some.points_in(win.src, win.from, win.to)),
+                Series::new("mem some", color::PURPLE, hm.psi_mem_some.points_in(win.src, win.from, win.to)),
+                Series::new("io some", color::ORANGE, hm.psi_io_some.points_in(win.src, win.from, win.to)),
             ],
         );
     });
@@ -155,7 +156,7 @@ fn top_procs_box(ui: &mut Ui, m: &Model, h: f32) {
     });
 }
 
-fn io_box(ui: &mut Ui, m: &Model, win: PlotWindow, h: f32) {
+fn io_box(ui: &mut Ui, m: &Model, hm: &Model, win: PlotWindow, h: f32) {
     panel(ui, "Disks & events", |ui| {
         let mut shown = 0;
         for (name, d) in m.disks.iter().filter(|(_, d)| d.latest.reads_completed + d.latest.writes_completed > 0) {
@@ -183,9 +184,9 @@ fn io_box(ui: &mut Ui, m: &Model, win: PlotWindow, h: f32) {
             None,
             "",
             vec![
-                Series::new("fork", color::GREEN, m.ev_fork.points(win.src, win.from)),
-                Series::new("exec", color::CYAN, m.ev_exec.points(win.src, win.from)),
-                Series::new("exit", color::RED, m.ev_exit.points(win.src, win.from)),
+                Series::new("fork", color::GREEN, hm.ev_fork.points_in(win.src, win.from, win.to)),
+                Series::new("exec", color::CYAN, hm.ev_exec.points_in(win.src, win.from, win.to)),
+                Series::new("exit", color::RED, hm.ev_exit.points_in(win.src, win.from, win.to)),
             ],
         );
     });

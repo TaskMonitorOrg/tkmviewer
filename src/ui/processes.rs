@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 use egui::{RichText, Ui};
 use egui_extras::{Column, TableBuilder};
 
-use super::widgets::{self as w, PlotWindow, Series, color, panel, sort_header, time_plot};
+use super::widgets::{self as w, PlotWindow, Series, View, color, panel, sort_header, time_plot};
 use crate::model::Model;
 use crate::proto::monitor::ProcInfoEntry;
 
@@ -114,7 +114,8 @@ fn rows<'a>(m: &'a Model, st: &State) -> Vec<(&'a ProcInfoEntry, usize)> {
     out
 }
 
-pub fn show(ui: &mut Ui, m: &Model, win: PlotWindow, st: &mut State) {
+pub fn show(ui: &mut Ui, v: &View, st: &mut State) {
+    let (m, hm, win) = (v.now, v.hist, v.win);
     ui.horizontal(|ui| {
         ui.label("Filter");
         ui.add(egui::TextEdit::singleline(&mut st.filter).hint_text("name, context or PID").desired_width(220.0));
@@ -145,7 +146,7 @@ pub fn show(ui: &mut Ui, m: &Model, win: PlotWindow, st: &mut State) {
         });
         ui.painter().vline(left.max.x + 6.0, full.y_range(), ui.visuals().widgets.noninteractive.bg_stroke);
         ui.scope_builder(egui::UiBuilder::new().max_rect(right).layout(egui::Layout::top_down(egui::Align::Min)), |ui| {
-            detail(ui, m, win, pid, st);
+            detail(ui, m, hm, win, pid, st);
         });
         ui.allocate_rect(full, egui::Sense::hover());
     } else {
@@ -224,7 +225,7 @@ fn table(ui: &mut Ui, list: &[(&ProcInfoEntry, usize)], st: &mut State) {
         });
 }
 
-fn detail(ui: &mut Ui, m: &Model, win: PlotWindow, pid: u32, st: &mut State) {
+fn detail(ui: &mut Ui, m: &Model, hm: &Model, win: PlotWindow, pid: u32, st: &mut State) {
     let info = m.procs.iter().find(|p| p.pid == pid);
     ui.horizontal(|ui| {
         let name = info.map(|p| p.comm.as_str()).or_else(|| m.proc_acct.get(&pid).map(|a| a.0.ac_comm.as_str())).unwrap_or("?");
@@ -247,10 +248,10 @@ fn detail(ui: &mut Ui, m: &Model, win: PlotWindow, pid: u32, st: &mut State) {
                 kv(ui, "Open FDs", p.fd_count.to_string());
             });
         }
-        if let Some(h) = m.proc_hist.get(&pid) {
+        if let Some(h) = hm.proc_hist.get(&pid) {
             ui.add_space(6.0);
             panel(ui, "CPU %", |ui| {
-                time_plot(ui, "pcpu", 120.0, win, None, "%", vec![Series::new("cpu", color::CYAN, h.cpu.points(win.src, win.from)).filled()]);
+                time_plot(ui, "pcpu", 120.0, win, None, "%", vec![Series::new("cpu", color::CYAN, h.cpu.points_in(win.src, win.from, win.to)).filled()]);
             });
             ui.add_space(4.0);
             panel(ui, "Memory", |ui| {
@@ -262,8 +263,8 @@ fn detail(ui: &mut Ui, m: &Model, win: PlotWindow, pid: u32, st: &mut State) {
                     None,
                     "MiB",
                     vec![
-                        Series::new("rss", color::PURPLE, h.rss.points(win.src, win.from)).filled(),
-                        Series::new("pss", color::ORANGE, h.pss.points(win.src, win.from)),
+                        Series::new("rss", color::PURPLE, h.rss.points_in(win.src, win.from, win.to)).filled(),
+                        Series::new("pss", color::ORANGE, h.pss.points_in(win.src, win.from, win.to)),
                     ],
                 );
             });

@@ -79,6 +79,17 @@ pub fn bar(ui: &mut Ui, w: f32, h: f32, pct: f64) {
     }
 }
 
+/// What a view draws: `now` holds the values for tables (latest sample live,
+/// the sample at the timeline cursor for a saved session), `hist` holds the
+/// series behind the charts. `win` is the chart window from the interval
+/// selector; `fast` is the short window of the CPU and memory charts.
+pub struct View<'a> {
+    pub now: &'a crate::model::Model,
+    pub hist: &'a crate::model::Model,
+    pub win: PlotWindow,
+    pub fast: PlotWindow,
+}
+
 /// Time window shown by live plots.
 #[derive(Clone, Copy)]
 pub struct PlotWindow {

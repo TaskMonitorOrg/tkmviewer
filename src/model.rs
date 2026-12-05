@@ -11,6 +11,8 @@ use crate::sample::{Payload, Sample, TimeSource, Times};
 pub const SERIES_CAP: usize = 7200;
 /// Points kept per process or context series.
 pub const ENTITY_CAP: usize = 900;
+/// Plot points drawn per line; longer windows are thinned.
+pub const MAX_PLOT_POINTS: usize = 3000;
 
 #[derive(Debug, Clone, Default)]
 pub struct Series {
@@ -54,6 +56,24 @@ impl Series {
             .collect()
     }
 
+    /// Plot points with x in `[from, to]`, thinned to at most `MAX_PLOT_POINTS`
+    /// by keeping the peak of each bucket so spikes stay visible.
+    pub fn points_in(&self, src: TimeSource, from: f64, to: f64) -> Vec<[f64; 2]> {
+        let v: Vec<[f64; 2]> = self
+            .pts
+            .iter()
+            .map(|(t, v)| [t.get(src) as f64, *v])
+            .filter(|p| p[0] >= from && p[0] <= to)
+            .collect();
+        if v.len() <= MAX_PLOT_POINTS {
+            return v;
+        }
+        let step = v.len().div_ceil(MAX_PLOT_POINTS);
+        v.chunks(step)
+            .map(|c| *c.iter().max_by(|a, b| a[1].total_cmp(&b[1])).unwrap_or(&c[0]))
+            .collect()
+    }
+
     pub fn max_in(&self, src: TimeSource, from: f64) -> f64 {
         self.pts
             .iter()
@@ -90,12 +110,13 @@ pub struct EntityHistory {
 
 impl Default for EntityHistory {
     fn default() -> Self {
-        Self {
-            cpu: Series::with_cap(ENTITY_CAP),
-            rss: Series::with_cap(ENTITY_CAP),
-            pss: Series::with_cap(ENTITY_CAP),
-            last_seen: 0,
-        }
+        Self::with_cap(ENTITY_CAP)
+    }
+}
+
+impl EntityHistory {
+    pub fn with_cap(cap: usize) -> Self {
+        Self { cpu: Series::with_cap(cap), rss: Series::with_cap(cap), pss: Series::with_cap(cap), last_seen: 0 }
     }
 }
 
@@ -144,6 +165,10 @@ pub fn vm_values(v: &monitor::SysProcVmStat) -> [u64; 32] {
 
 #[derive(Debug, Default)]
 pub struct Model {
+    /// Points kept per system series and per process/context series.
+    /// Zero means the live defaults (`SERIES_CAP`, `ENTITY_CAP`).
+    pub series_cap: usize,
+    pub entity_cap: usize,
     pub samples: u64,
     pub last_times: Option<Times>,
     pub first_times: Option<Times>,
@@ -221,10 +246,35 @@ fn rate(prev: u64, cur: u64, secs: f64) -> f64 {
 
 impl Model {
     pub fn new() -> Self {
-        Self::default()
+        Self::with_caps(SERIES_CAP, ENTITY_CAP)
+    }
+
+    /// A model that keeps up to `series` points per system series and
+    /// `entity` per process/context. Saved sessions use large caps because
+    /// they only ingest the window being shown.
+    pub fn with_caps(series: usize, entity: usize) -> Self {
+        let mut m = Self { series_cap: series, entity_cap: entity, ..Default::default() };
+        for s in [
+            &mut m.cpu_total.all, &mut m.cpu_total.usr, &mut m.cpu_total.sys, &mut m.cpu_total.iow,
+            &mut m.mem_used_pct, &mut m.swap_used_pct, &mut m.mem_avail_mb, &mut m.mem_cached_mb,
+            &mut m.mem_active_mb, &mut m.mem_inactive_mb, &mut m.mem_slab_mb,
+            &mut m.psi_cpu_some, &mut m.psi_mem_some, &mut m.psi_mem_full, &mut m.psi_io_some, &mut m.psi_io_full,
+            &mut m.ev_fork, &mut m.ev_exec, &mut m.ev_exit,
+            &mut m.vm_majfault, &mut m.vm_swpin, &mut m.vm_swpout, &mut m.vm_pgin, &mut m.vm_pgout,
+        ] {
+            *s = Series::with_cap(series);
+        }
+        m
     }
 
     pub fn ingest(&mut self, s: &Sample) {
+        if self.series_cap == 0 {
+            self.series_cap = SERIES_CAP;
+        }
+        if self.entity_cap == 0 {
+            self.entity_cap = ENTITY_CAP;
+        }
+        let (sc, ec) = (self.series_cap, self.entity_cap);
         let t = s.times;
         self.samples += 1;
         self.first_times.get_or_insert(t);
@@ -237,7 +287,7 @@ impl Model {
                     self.cpu_total.push(t, c);
                 }
                 for (i, c) in st.core.iter().enumerate() {
-                    self.cpu_cores.entry(i).or_default().push(t, c.all as f64);
+                    self.cpu_cores.entry(i).or_insert_with(|| Series::with_cap(sc)).push(t, c.all as f64);
                 }
                 self.cpu = Some(st.clone());
             }
@@ -276,7 +326,7 @@ impl Model {
             }
             Payload::ProcInfo(p) => {
                 for e in &p.entry {
-                    let h = self.proc_hist.entry(e.pid).or_default();
+                    let h = self.proc_hist.entry(e.pid).or_insert_with(|| EntityHistory::with_cap(ec));
                     h.cpu.push(t, e.cpu_percent as f64);
                     h.rss.push(t, kb_to_mb(e.mem_rss));
                     h.pss.push(t, kb_to_mb(e.mem_pss));
@@ -297,7 +347,7 @@ impl Model {
             }
             Payload::ContextInfo(c) => {
                 for e in &c.entry {
-                    let h = self.ctx_hist.entry(e.ctx_id).or_default();
+                    let h = self.ctx_hist.entry(e.ctx_id).or_insert_with(|| EntityHistory::with_cap(ec));
                     h.cpu.push(t, e.total_cpu_percent as f64);
                     h.rss.push(t, kb_to_mb(e.total_mem_rss));
                     h.pss.push(t, kb_to_mb(e.total_mem_pss));
@@ -310,9 +360,9 @@ impl Model {
             Payload::SysProcDiskStats(d) => {
                 for e in &d.disk {
                     let st = self.disks.entry(e.name.clone()).or_insert_with(|| DiskState {
-                        busy: Series::with_cap(SERIES_CAP),
-                        reads: Series::with_cap(SERIES_CAP),
-                        writes: Series::with_cap(SERIES_CAP),
+                        busy: Series::with_cap(sc),
+                        reads: Series::with_cap(sc),
+                        writes: Series::with_cap(sc),
                         ..Default::default()
                     });
                     if st.latest_t != Times::default() {
@@ -332,7 +382,12 @@ impl Model {
             }
             Payload::SysProcWireless(w) => {
                 for f in &w.ifw {
-                    let st = self.wlan.entry(f.name.clone()).or_default();
+                    let st = self.wlan.entry(f.name.clone()).or_insert_with(|| WlanState {
+                        link: Series::with_cap(sc),
+                        level: Series::with_cap(sc),
+                        noise: Series::with_cap(sc),
+                        ..Default::default()
+                    });
                     st.link.push(t, f.quality_link as f64);
                     st.level.push(t, f.quality_level as f64);
                     st.noise.push(t, f.quality_noise as f64);

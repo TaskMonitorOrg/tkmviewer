@@ -18,7 +18,7 @@ pub struct State {
 }
 
 impl State {
-    fn refresh(&mut self, path: &std::path::Path) {
+    pub fn refresh(&mut self, path: &std::path::Path) {
         self.dirty = false;
         if !path.exists() {
             self.rows.clear();

@@ -9,6 +9,7 @@ mod overview;
 mod processes;
 mod sessions;
 mod snapshot;
+mod timeline;
 pub mod widgets;
 
 use std::collections::VecDeque;
@@ -24,7 +25,8 @@ use crate::model::Model;
 use crate::proto::{SCHEMA_VERSION, monitor};
 use crate::sample::{TimeSource, now_secs};
 use crate::store::{Recorder, SessionRow};
-use widgets::{PlotWindow, color};
+use timeline::Saved;
+use widgets::{PlotWindow, View, color};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Tab {
@@ -60,8 +62,11 @@ impl Tab {
     }
 }
 
+/// Live CPU and memory charts always show this many seconds.
+const LIVE_FAST_SECS: f64 = 10.0;
+
 /// Plot windows offered in the top bar, in seconds (0 = whole session).
-const WINDOWS: [(u64, &str); 6] = [(60, "1 min"), (300, "5 min"), (900, "15 min"), (3600, "1 h"), (21600, "6 h"), (0, "All")];
+const WINDOWS: [(u64, &str); 7] = [(10, "10 s"), (60, "1 min"), (300, "5 min"), (900, "15 min"), (3600, "1 h"), (21600, "6 h"), (0, "All")];
 
 #[derive(serde::Serialize, serde::Deserialize)]
 #[serde(default)]
@@ -119,12 +124,6 @@ enum ConnState {
     Handshake,
     Live,
     Lost(String),
-}
-
-pub struct Saved {
-    pub row: SessionRow,
-    pub view: SessionView,
-    pub model: Model,
 }
 
 pub enum Loading {
@@ -185,6 +184,14 @@ impl TkmApp {
             tour: snapshot::Tour::from_env(),
         };
         app.vs.sessions.dirty = true;
+        // Developer aid for the screenshot tour: open a saved session by id,
+        // optionally with the cursor N seconds after its start.
+        if let Some(id) = std::env::var("TKMVIEWER_SNAPSHOT_SESSION").ok().and_then(|v| v.parse::<i64>().ok()) {
+            if let Some(row) = crate::store::list_sessions(&app.settings.db_path).ok().and_then(|r| r.into_iter().find(|r| r.id == id)) {
+                app.open_saved(row, &cc.egui_ctx);
+            }
+            return app;
+        }
         if let Some(t) = connect {
             app.settings.target = t;
             app.connect(&cc.egui_ctx);
@@ -315,8 +322,11 @@ impl TkmApp {
     fn poll_loading(&mut self) {
         if let Loading::Running { rx, .. } = &self.loading {
             match rx.try_recv() {
-                Ok(Ok(saved)) => {
+                Ok(Ok(mut saved)) => {
                     self.note(format!("opened saved session {}", saved.row.name), false);
+                    if let Some(off) = std::env::var("TKMVIEWER_SNAPSHOT_CURSOR").ok().and_then(|v| v.parse::<u64>().ok()) {
+                        saved.cursor = (saved.start + off).min(saved.end);
+                    }
                     self.saved = Some(saved);
                     self.loading = Loading::Idle;
                     if self.settings.tab == Tab::Sessions {
@@ -338,9 +348,10 @@ impl TkmApp {
         let path = self.settings.db_path.clone();
         let ctx = ctx.clone();
         let what = row.name.clone();
+        let interval = self.settings.window_secs;
         std::thread::spawn(move || {
-            let mut model = Model::new();
-            let res = crate::store::load_session(&path, row.id, |s| model.ingest(&s), |_| ctx.request_repaint())
+            let mut samples = Vec::new();
+            let res = crate::store::load_session(&path, row.id, |s| samples.push(s), |_| ctx.request_repaint())
                 .map(|_| {
                     let view = SessionView {
                         name: row.name.clone(),
@@ -353,7 +364,7 @@ impl TkmApp {
                         started: row.start,
                         ended: (row.end != 0).then_some(row.end),
                     };
-                    Saved { row, view, model }
+                    Saved::new(row, view, samples, interval)
                 })
                 .map_err(|e| format!("cannot load session: {e}"));
             let _ = tx.send(res);
@@ -364,13 +375,18 @@ impl TkmApp {
 
     fn model(&self) -> (&Model, Option<&SessionView>) {
         match &self.saved {
-            Some(s) => (&s.model, Some(&s.view)),
+            Some(s) => (&s.now, Some(&s.view)),
             None => (&self.live, self.live_session.as_ref()),
         }
     }
 
-    fn window(&self) -> PlotWindow {
-        let (m, _) = self.model();
+    /// Chart windows: (interval window, CPU/memory window).
+    fn windows(&self) -> (PlotWindow, PlotWindow) {
+        if let Some(s) = &self.saved {
+            let w = s.window(self.settings.window_secs);
+            return (w, w);
+        }
+        let m = &self.live;
         let src = self.settings.time_source;
         let to = m.now_x(src);
         // Charts start at the first sample until the session is longer than
@@ -381,7 +397,8 @@ impl TkmApp {
         } else {
             (to - self.settings.window_secs as f64).max(first.min(to - 10.0))
         };
-        PlotWindow { src, from, to }
+        let fast = PlotWindow { src, from: to - LIVE_FAST_SECS, to };
+        (PlotWindow { src, from, to }, fast)
     }
 
     fn top_bar(&mut self, ui: &mut Ui) {
@@ -405,6 +422,11 @@ impl TkmApp {
                 }
                 ui.separator();
                 let cur = WINDOWS.iter().find(|w| w.0 == self.settings.window_secs).map(|w| w.1).unwrap_or("custom");
+                let hint = if self.saved.is_some() {
+                    "Charts show this long from the timeline point"
+                } else {
+                    "Chart window (live CPU and memory charts always show the last 10 s)"
+                };
                 egui::ComboBox::from_id_salt("window")
                     .selected_text(cur)
                     .width(70.0)
@@ -412,36 +434,77 @@ impl TkmApp {
                         for (secs, label) in WINDOWS {
                             ui.selectable_value(&mut self.settings.window_secs, secs, label);
                         }
-                    });
-                egui::ComboBox::from_id_salt("timesrc")
-                    .selected_text(self.settings.time_source.label())
-                    .width(120.0)
-                    .show_ui(ui, |ui| {
-                        for s in TimeSource::ALL {
-                            ui.selectable_value(&mut self.settings.time_source, s, s.label());
-                        }
-                    });
+                    })
+                    .response
+                    .on_hover_text(hint);
+                ui.label(RichText::new(if self.saved.is_some() { "Interval" } else { "Window" }).color(color::DIM));
+                if self.saved.is_some() {
+                    ui.label(RichText::new(TimeSource::System.label()).color(color::DIM))
+                        .on_hover_text("Saved sessions are browsed on the device's SystemTime");
+                } else {
+                    egui::ComboBox::from_id_salt("timesrc")
+                        .selected_text(self.settings.time_source.label())
+                        .width(120.0)
+                        .show_ui(ui, |ui| {
+                            for s in TimeSource::ALL {
+                                ui.selectable_value(&mut self.settings.time_source, s, s.label());
+                            }
+                        });
+                }
             });
         });
     }
 
     fn session_strip(&mut self, ui: &mut Ui) {
         let mut back_to_live = false;
+        let mut open_row = None;
+        let connected = self.is_connected();
+        if !connected && self.vs.sessions.dirty {
+            self.vs.sessions.refresh(&self.settings.db_path);
+        }
         {
             let (model, view) = self.model();
             ui.horizontal_wrapped(|ui| {
+                // With no live connection, any recorded session can be picked here.
+                if !connected {
+                    let cur = self.saved.as_ref().map(|s| s.row.name.clone());
+                    egui::ComboBox::from_id_salt("session_pick")
+                        .selected_text(cur.unwrap_or_else(|| "Open a saved session…".into()))
+                        .width(260.0)
+                        .show_ui(ui, |ui| {
+                            if self.vs.sessions.rows.is_empty() {
+                                ui.label(RichText::new("No sessions in the database").color(color::DIM));
+                            }
+                            for r in self.vs.sessions.rows.iter().rev() {
+                                let sel = self.saved.as_ref().is_some_and(|s| s.row.id == r.id);
+                                let dur = if r.end > r.start { widgets::fmt_uptime(r.end - r.start) } else { "open".into() };
+                                if ui.selectable_label(sel, format!("{}  ({dur})", r.name)).clicked() && !sel {
+                                    open_row = Some(r.clone());
+                                }
+                            }
+                        });
+                    if let Loading::Running { what, .. } = &self.loading {
+                        ui.spinner();
+                        ui.label(RichText::new(format!("loading {what}…")).color(color::DIM));
+                    }
+                }
                 let Some(v) = view else {
-                    ui.label(RichText::new("No session. Connect to a TaskMonitor device or open a saved session.").color(color::DIM));
+                    ui.label(RichText::new("No session. Connect to a TaskMonitor device or pick a saved session.").color(color::DIM));
                     return;
                 };
-                if self.saved.is_some() {
+                if let Some(sv) = &self.saved {
                     ui.label(RichText::new("SAVED").strong().color(Color32::BLACK).background_color(color::YELLOW));
-                    if ui.small_button("Back to live").clicked() {
+                    let label = if self.live_session.is_some() { "Back to live" } else { "Close" };
+                    if ui.small_button(label).clicked() {
                         back_to_live = true;
                     }
-                } else {
-                    ui.label(RichText::new("LIVE").strong().color(Color32::BLACK).background_color(color::GREEN));
+                    ui.label(RichText::new(&v.device).strong().color(color::TITLE));
+                    ui.label(RichText::new(format!("session {}", v.hash)).color(color::DIM));
+                    ui.label(RichText::new(format!("{} cores", v.core_count)).color(color::DIM));
+                    ui.label(RichText::new(format!("{} samples", sv.sample_count())).color(color::DIM));
+                    return;
                 }
+                ui.label(RichText::new("LIVE").strong().color(Color32::BLACK).background_color(color::GREEN));
                 ui.label(RichText::new(&v.device).strong().color(color::TITLE));
                 ui.label(RichText::new(format!("session {}", v.hash)).color(color::DIM));
                 ui.label(RichText::new(format!("{} cores", v.core_count)).color(color::DIM));
@@ -462,17 +525,21 @@ impl TkmApp {
                 }
                 if let Some(t) = model.last_times {
                     let age = now_secs().saturating_sub(t.receive);
-                    let txt = if self.saved.is_some() {
-                        format!("{} samples", model.samples)
-                    } else {
-                        format!("{} samples, last {} s ago", model.samples, age)
-                    };
-                    ui.label(RichText::new(txt).color(color::DIM));
+                    ui.label(RichText::new(format!("{} samples, last {} s ago", model.samples, age)).color(color::DIM));
                 }
             });
         }
+        let interval = self.settings.window_secs;
+        if let Some(s) = &mut self.saved {
+            ui.add_space(2.0);
+            timeline::strip(ui, s, interval);
+        }
         if back_to_live {
             self.saved = None;
+        }
+        if let Some(r) = open_row {
+            let ctx = ui.ctx().clone();
+            self.open_saved(r, &ctx);
         }
     }
 
@@ -642,11 +709,12 @@ impl eframe::App for TkmApp {
         self.drain_events();
         self.poll_loading();
         self.shortcuts(&ctx);
+        let has_data = self.model().0.samples > 0;
         if let Some(tour) = &mut self.tour
-            && let Some(tab) = tour.tick(&ctx, self.live.samples > 0) {
+            && let Some(tab) = tour.tick(&ctx, has_data) {
                 self.settings.tab = tab;
                 if tab == Tab::Processes && self.vs.procs.selected.is_none() {
-                    self.vs.procs.selected = self.live.procs.iter().max_by_key(|p| p.cpu_percent).map(|p| p.pid);
+                    self.vs.procs.selected = self.model().0.procs.iter().max_by_key(|p| p.cpu_percent).map(|p| p.pid);
                 }
             }
 
@@ -659,21 +727,24 @@ impl eframe::App for TkmApp {
         });
         egui::Panel::bottom("status").show(ui, |ui| self.status_bar(ui));
 
-        let win = self.window();
+        if let Some(s) = &mut self.saved {
+            s.update(self.settings.window_secs, &ctx);
+        }
+        let (win, fast) = self.windows();
         let tab = self.settings.tab;
         let mut open_row = None;
         let connected = self.is_connected();
         egui::CentralPanel::default().show(ui, |ui| {
-            let model = match &self.saved {
-                Some(s) => &s.model,
-                None => &self.live,
+            let v = match &self.saved {
+                Some(s) => View { now: &s.now, hist: &s.hist, win, fast },
+                None => View { now: &self.live, hist: &self.live, win, fast },
             };
             match tab {
-                Tab::Overview => overview::show(ui, model, win, &mut self.vs),
-                Tab::Processes => processes::show(ui, model, win, &mut self.vs.procs),
-                Tab::Contexts => contexts::show(ui, model, win, &mut self.vs.contexts),
-                Tab::Memory => memory::show(ui, model, win),
-                Tab::Io => io::show(ui, model, win),
+                Tab::Overview => overview::show(ui, &v, &mut self.vs),
+                Tab::Processes => processes::show(ui, &v, &mut self.vs.procs),
+                Tab::Contexts => contexts::show(ui, &v, &mut self.vs.contexts),
+                Tab::Memory => memory::show(ui, &v),
+                Tab::Io => io::show(ui, &v),
                 Tab::Sessions => {
                     let live_hash = self.live_session.as_ref().filter(|_| self.conn == ConnState::Live).map(|v| v.hash.clone());
                     open_row = sessions::show(ui, &mut self.settings.db_path, live_hash.as_deref(), connected, &mut self.vs.sessions);

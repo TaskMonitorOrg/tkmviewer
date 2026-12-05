@@ -3,8 +3,7 @@
 use egui::{RichText, Ui};
 use egui_extras::{Column, TableBuilder};
 
-use super::widgets::{self as w, PlotWindow, Series, color, panel, sort_header, time_plot};
-use crate::model::Model;
+use super::widgets::{self as w, Series, View, color, panel, sort_header, time_plot};
 
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
 pub enum Col {
@@ -30,7 +29,8 @@ impl Default for State {
     }
 }
 
-pub fn show(ui: &mut Ui, m: &Model, win: PlotWindow, st: &mut State) {
+pub fn show(ui: &mut Ui, v: &View, st: &mut State) {
+    let (m, hm, win) = (v.now, v.hist, v.win);
     if m.contexts.is_empty() {
         ui.label(RichText::new("No context data yet (ContextInfo lane).").color(color::DIM));
         return;
@@ -50,7 +50,7 @@ pub fn show(ui: &mut Ui, m: &Model, win: PlotWindow, st: &mut State) {
                 .iter()
                 .enumerate()
                 .filter_map(|(i, e)| {
-                    m.ctx_hist.get(&e.ctx_id).map(|h| Series::new(&e.ctx_name, color::SERIES[i % 8], h.cpu.points(win.src, win.from)))
+                    hm.ctx_hist.get(&e.ctx_id).map(|h| Series::new(&e.ctx_name, color::SERIES[i % 8], h.cpu.points_in(win.src, win.from, win.to)))
                 })
                 .collect();
             time_plot(ui, "ctx_cpu", 170.0, win, None, "%", s);
@@ -60,7 +60,7 @@ pub fn show(ui: &mut Ui, m: &Model, win: PlotWindow, st: &mut State) {
                 .iter()
                 .enumerate()
                 .filter_map(|(i, e)| {
-                    m.ctx_hist.get(&e.ctx_id).map(|h| Series::new(&e.ctx_name, color::SERIES[i % 8], h.rss.points(win.src, win.from)))
+                    hm.ctx_hist.get(&e.ctx_id).map(|h| Series::new(&e.ctx_name, color::SERIES[i % 8], h.rss.points_in(win.src, win.from, win.to)))
                 })
                 .collect();
             time_plot(ui, "ctx_rss", 170.0, win, None, "MiB", s);
