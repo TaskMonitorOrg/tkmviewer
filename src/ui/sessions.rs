@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Sessions stored in the SQLite database: browse, open, delete.
+//! Sessions stored in the SQLite database: browse, open, delete. Shown in
+//! a modal window opened from the top bar.
 //!
 //! Any database in the TkmReader schema can be opened (see
 //! [`crate::store`]); deleting asks for confirmation first.
@@ -13,7 +14,7 @@ use egui_extras::{Column, TableBuilder};
 use super::widgets::{self as w, color};
 use crate::store::{self, SessionRow};
 
-/// State of the Sessions tab.
+/// State of the sessions window.
 #[derive(Default)]
 pub struct State {
     /// Re-read the session list on the next frame.
@@ -54,7 +55,7 @@ impl State {
     }
 }
 
-/// Draws the Sessions tab.
+/// Draws the sessions window's contents.
 ///
 /// # Arguments
 /// * `ui` - The central panel.
@@ -63,11 +64,19 @@ impl State {
 ///   deleted.
 /// * `connected` - Whether a device is connected (the database can't be
 ///   switched then).
-/// * `st` - Tab state.
+/// * `st` - Window state.
+/// * `max_table_h` - Height the session list scrolls in.
 ///
 /// # Returns
 /// A session the user asked to open (button or double click).
-pub fn show(ui: &mut Ui, db_path: &mut PathBuf, live_hash: Option<&str>, connected: bool, st: &mut State) -> Option<SessionRow> {
+pub fn show(
+    ui: &mut Ui,
+    db_path: &mut PathBuf,
+    live_hash: Option<&str>,
+    connected: bool,
+    st: &mut State,
+    max_table_h: f32,
+) -> Option<SessionRow> {
     if st.dirty {
         st.refresh(db_path);
     }
@@ -121,6 +130,7 @@ pub fn show(ui: &mut Ui, db_path: &mut PathBuf, live_hash: Option<&str>, connect
         .cell_margin(w::TABLE_CELL_MARGIN)
         .sense(egui::Sense::click())
         .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
+        .max_scroll_height(max_table_h)
         // The session name takes the spare width; the rest fit their content.
         .column(Column::auto())
         .column(Column::remainder().at_least(80.0).clip(true))
@@ -183,29 +193,30 @@ pub fn show(ui: &mut Ui, db_path: &mut PathBuf, live_hash: Option<&str>, connect
         });
 
     if let Some(r) = st.confirm_delete.clone() {
-        let mut keep_open = true;
-        egui::Window::new("Delete session?")
-            .collapsible(false)
-            .resizable(false)
-            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-            .show(ui.ctx(), |ui| {
-                ui.label(format!("Delete session \"{}\" and all its samples from {}?", r.name, db_path.display()));
-                ui.label(RichText::new("This cannot be undone.").color(color::yellow()));
-                ui.horizontal(|ui| {
-                    if ui.button("Cancel").clicked() {
-                        keep_open = false;
+        // A modal on top of the sessions modal; Esc or a click outside cancels.
+        let file = db_path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let m = egui::Modal::new(egui::Id::unique("tkmviewer_delete_session")).show(ui.ctx(), |ui| {
+            ui.set_max_width(420.0);
+            ui.label(RichText::new("Delete session?").strong());
+            ui.add_space(4.0);
+            ui.label(format!("Delete session \"{}\" and all its samples from {file}?", r.name));
+            ui.label(RichText::new("This cannot be undone.").color(color::yellow()));
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                if ui.button("Cancel").clicked() {
+                    ui.close();
+                }
+                if ui.button(RichText::new("Delete").color(color::red())).clicked() {
+                    if let Err(e) = store::delete_session(db_path, r.id) {
+                        st.error = Some(format!("Delete failed: {e}"));
                     }
-                    if ui.button(RichText::new("Delete").color(color::red())).clicked() {
-                        if let Err(e) = store::delete_session(db_path, r.id) {
-                            st.error = Some(format!("Delete failed: {e}"));
-                        }
-                        st.selected = None;
-                        st.dirty = true;
-                        keep_open = false;
-                    }
-                });
+                    st.selected = None;
+                    st.dirty = true;
+                    ui.close();
+                }
             });
-        if !keep_open {
+        });
+        if m.should_close() {
             st.confirm_delete = None;
         }
     }

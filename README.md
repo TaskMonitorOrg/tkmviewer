@@ -26,10 +26,12 @@ a session in a SQLite file that uses the same schema TkmReader writes.
   - *Contexts*: per-container or per-cgroup totals with history.
   - *Memory*: meminfo breakdown, VM paging rates, all vmstat counters, buddy info.
   - *Disks & Net*: per-disk busy % and ops/s, wireless link quality.
-  - *Sessions*: sessions in the database; open one to browse it with the same
-    views, or delete it. Databases recorded by `tkmreader` open here too.
+- **Sessions window** (the database button next to Settings, or Cmd/Ctrl+O):
+  the sessions in the database; open one to browse it with the same views,
+  or delete it. Databases recorded by `tkmreader` open here too. The window
+  closes when a session is opened, on Close or on Esc.
 - **Saved sessions with a timeline.** When no live session is running, the
-  session picker under the tabs opens any recorded session. A timeline strip
+  sessions window opens any recorded session. A timeline strip
   shows CPU total over the whole session on the device's SystemTime; click or
   drag it (or use the step buttons) to pick a point. Charts show the selected
   interval starting there, and tables and meters show each source's last
@@ -403,7 +405,8 @@ it shares the crate name with the library; read them in the source.
 - `TKMVIEWER_SNAPSHOT_DIR=dir` makes the app visit every tab, save a PPM
   screenshot of each and quit (used for UI checks).
   `TKMVIEWER_SNAPSHOT_SIZE=WxH` sets the window size and
-  `TKMVIEWER_SNAPSHOT_SETTINGS=1` opens the settings window for the shots.
+  `TKMVIEWER_SNAPSHOT_SETTINGS=1` or `TKMVIEWER_SNAPSHOT_SESSIONS=1` opens the
+  settings or sessions window for the shots.
 
 ## License
 

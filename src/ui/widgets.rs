@@ -349,37 +349,61 @@ pub fn connect_toggle(ui: &mut Ui, on: bool) -> egui::Response {
     resp
 }
 
-/// A file path as a monospace label that fits a width.
-///
-/// Shows the whole path when it fits, else `.../` plus as many trailing
-/// components as fit (at least the file name). The full path shows on
-/// hover.
+/// A file as a monospace label with its name only; the full path shows on
+/// hover. A name wider than `max_w` is cut with an ellipsis.
 ///
 /// # Arguments
 /// * `ui` - Where to add the label.
-/// * `path` - The path to show.
+/// * `path` - The file.
 /// * `max_w` - Width available, in points.
 ///
 /// # Returns
 /// The label's response.
 pub fn path_label(ui: &mut Ui, path: &std::path::Path, max_w: f32) -> egui::Response {
-    let full = path.display().to_string();
-    let font = egui::TextStyle::Monospace.resolve(ui.style());
-    let width = |t: &str| ui.painter().layout_no_wrap(t.to_owned(), font.clone(), Color32::WHITE).size().x;
-    let mut shown = full.clone();
-    if width(&full) > max_w {
-        let sep = std::path::MAIN_SEPARATOR;
-        let parts: Vec<String> = path.iter().map(|p| p.to_string_lossy().into_owned()).filter(|p| p != &sep.to_string()).collect();
-        shown = parts.last().cloned().unwrap_or_default();
-        for k in 1..parts.len() {
-            let t = format!("...{sep}{}", parts[parts.len() - k..].join(&sep.to_string()));
-            if width(&t) > max_w {
-                break;
-            }
-            shown = t;
-        }
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| path.display().to_string());
+    ui.scope(|ui| {
+        ui.set_max_width(max_w);
+        ui.add(egui::Label::new(RichText::new(name).monospace()).truncate())
+    })
+    .inner
+    .on_hover_text(path.display().to_string())
+}
+
+/// Toolbar button with a painted database (a stack of three disks) that
+/// opens the recorded sessions. The caller attaches the tooltip.
+///
+/// # Arguments
+/// * `ui` - Where to add the button.
+/// * `open` - True while the sessions window is open; the button shows as
+///   selected.
+///
+/// # Returns
+/// The button's response.
+pub fn sessions_button(ui: &mut Ui, open: bool) -> egui::Response {
+    let h = ui.spacing().interact_size.y;
+    let resp = ui.add(egui::Button::new("").selected(open).min_size(Vec2::new(h * 1.2, h)));
+    let color = ui.style().interact_selectable(&resp, open).fg_stroke.color;
+    let p = ui.painter();
+    let s = h * 0.64; // icon height
+    let stroke = Stroke::new((s * 0.1).max(1.3), color);
+    let c = resp.rect.center();
+    let (rx, ry) = (s * 0.40, s * 0.13);
+    let (top, bottom) = (c.y - s * 0.5 + ry, c.y + s * 0.5 - ry);
+    // Sides, the top rim, and the lower edge of each of the three disks.
+    p.line_segment([egui::pos2(c.x - rx, top), egui::pos2(c.x - rx, bottom)], stroke);
+    p.line_segment([egui::pos2(c.x + rx, top), egui::pos2(c.x + rx, bottom)], stroke);
+    p.add(egui::epaint::EllipseShape::stroke(egui::pos2(c.x, top), Vec2::new(rx, ry), stroke));
+    for k in 1..=3 {
+        let y = top + (bottom - top) * k as f32 / 3.0;
+        let pts: Vec<egui::Pos2> = (0..=16)
+            .map(|i| {
+                let a = std::f32::consts::PI * i as f32 / 16.0;
+                egui::pos2(c.x - rx * a.cos(), y + ry * a.sin())
+            })
+            .collect();
+        p.add(egui::Shape::line(pts, stroke));
     }
-    ui.add(egui::Label::new(RichText::new(shown).monospace()).truncate()).on_hover_text(full)
+    resp
 }
 
 /// Width of a button with this text, for laying out a row before adding it.

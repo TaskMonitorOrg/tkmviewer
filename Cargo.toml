@@ -33,6 +33,10 @@ dirs = "6"
 log = "0.4"
 env_logger = "0.11"
 
+[dev-dependencies]
+# Settings tests read RON, the format eframe stores them in.
+ron = "0.12"
+
 [build-dependencies]
 prost-build = "0.14"
 # protoc binaries for Linux, macOS and Windows hosts; $PROTOC overrides it.

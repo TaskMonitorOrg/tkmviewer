@@ -50,7 +50,10 @@ use crate::store::{Recorder, SessionRow};
 use timeline::Saved;
 use widgets::{PlotWindow, View, color};
 
-/// Top-level views, in tab order (keys 1 to 6 select them).
+/// Top-level views, in tab order (keys 1 to 5 select them).
+///
+/// A saved tab that no longer exists (Sessions, now a window) reads back
+/// as [`Tab::Overview`] (see [`de_tab`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Tab {
     /// btop-style dashboard ([`overview`]).
@@ -63,13 +66,11 @@ pub enum Tab {
     Memory,
     /// Disks and wireless ([`io`]).
     Io,
-    /// Recorded sessions in the database ([`sessions`]).
-    Sessions,
 }
 
 impl Tab {
     /// Every tab, in the order shown in the top bar.
-    const ALL: [Tab; 6] = [Tab::Overview, Tab::Processes, Tab::Contexts, Tab::Memory, Tab::Io, Tab::Sessions];
+    const ALL: [Tab; 5] = [Tab::Overview, Tab::Processes, Tab::Contexts, Tab::Memory, Tab::Io];
 
     /// Text of the tab in the top bar.
     fn label(self) -> &'static str {
@@ -79,10 +80,9 @@ impl Tab {
             Tab::Contexts => "Contexts",
             Tab::Memory => "Memory",
             Tab::Io => "Disks & Net",
-            Tab::Sessions => "Sessions",
         }
     }
-    /// Keyboard shortcut that selects the tab (digits 1 to 6).
+    /// Keyboard shortcut that selects the tab (digits 1 to 5).
     ///
     /// # See also
     ///
@@ -94,7 +94,6 @@ impl Tab {
             Tab::Contexts => egui::Key::Num3,
             Tab::Memory => egui::Key::Num4,
             Tab::Io => egui::Key::Num5,
-            Tab::Sessions => egui::Key::Num6,
         }
     }
 }
@@ -158,14 +157,49 @@ pub struct Settings {
     pub auto_reconnect: bool,
     /// Record live sessions into [`Self::db_path`].
     pub record: bool,
-    /// SQLite database for recording and for the Sessions tab.
+    /// SQLite database for recording and for the sessions window.
     pub db_path: PathBuf,
     /// Current chart clock in the top bar; starts from the default above.
     pub time_source: TimeSource,
     /// Current chart window in the top bar; starts from the default above.
     pub window_secs: u64,
     /// Tab shown at the last exit.
+    #[serde(deserialize_with = "de_tab")]
     pub tab: Tab,
+}
+
+/// Reads [`Settings::tab`]; a tab that no longer exists, such as the old
+/// Sessions tab, becomes [`Tab::Overview`] instead of failing the whole
+/// settings file.
+///
+/// # Errors
+/// When the value is not a tab name at all.
+fn de_tab<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Tab, D::Error> {
+    use serde::Deserialize;
+    /// Every tab name a settings file may hold.
+    #[derive(Deserialize)]
+    enum Saved {
+        /// [`Tab::Overview`].
+        Overview,
+        /// [`Tab::Processes`].
+        Processes,
+        /// [`Tab::Contexts`].
+        Contexts,
+        /// [`Tab::Memory`].
+        Memory,
+        /// [`Tab::Io`].
+        Io,
+        /// Any other name.
+        #[serde(other)]
+        Gone,
+    }
+    Ok(match Saved::deserialize(d)? {
+        Saved::Overview | Saved::Gone => Tab::Overview,
+        Saved::Processes => Tab::Processes,
+        Saved::Contexts => Tab::Contexts,
+        Saved::Memory => Tab::Memory,
+        Saved::Io => Tab::Io,
+    })
 }
 
 impl Default for Settings {
@@ -263,7 +297,7 @@ pub struct ViewState {
     pub procs: processes::State,
     /// Contexts tab: sort and selection.
     pub contexts: contexts::State,
-    /// Sessions tab: cached session list.
+    /// Sessions window: cached session list.
     pub sessions: sessions::State,
 }
 
@@ -298,6 +332,8 @@ pub struct TkmApp {
     show_connect: bool,
     /// Settings window open.
     show_settings: bool,
+    /// The sessions window is open.
+    show_sessions: bool,
     /// Recent messages: (host time, text, is error); at most 200.
     log: VecDeque<(u64, String, bool)>,
     /// Per-view UI state.
@@ -373,6 +409,7 @@ impl TkmApp {
             loading: Loading::Idle,
             show_connect: false,
             show_settings: std::env::var_os("TKMVIEWER_SNAPSHOT_SETTINGS").is_some(),
+            show_sessions: std::env::var_os("TKMVIEWER_SNAPSHOT_SESSIONS").is_some(),
             log: VecDeque::new(),
             vs: ViewState::default(),
             tour: snapshot::Tour::from_env(),
@@ -557,8 +594,7 @@ impl TkmApp {
         }
     }
 
-    /// Picks up a saved session once its worker thread is done, and switches
-    /// from the Sessions tab to Overview to show it.
+    /// Picks up a saved session once its worker thread is done.
     ///
     /// `TKMVIEWER_SNAPSHOT_CURSOR=N` puts the timeline cursor N seconds after
     /// the session start (screenshot tours).
@@ -572,9 +608,6 @@ impl TkmApp {
                     }
                     self.saved = Some(saved);
                     self.loading = Loading::Idle;
-                    if self.settings.tab == Tab::Sessions {
-                        self.settings.tab = Tab::Overview;
-                    }
                 }
                 Ok(Err(e)) => {
                     self.note(e, true);
@@ -740,6 +773,11 @@ impl TkmApp {
                     .clicked()
                 {
                     self.show_settings = true;
+                }
+                let tip = if platform::OS == platform::Os::MacOs { "Recorded sessions (⌘O)" } else { "Recorded sessions (Ctrl+O)" };
+                if widgets::sessions_button(ui, self.show_sessions).on_hover_text(tip).clicked() {
+                    self.show_sessions = true;
+                    self.vs.sessions.dirty = true;
                 }
                 let connected = self.is_connected();
                 let t = &self.settings.target;
@@ -1100,16 +1138,57 @@ impl TkmApp {
         }
     }
 
-    /// Keyboard shortcuts: Cmd/Ctrl+, opens the settings; 1 to 6 pick a tab
+    /// Recorded sessions in a modal window: the database, its sessions, and
+    /// Open and Delete. It closes when a session is opened (Open session or
+    /// a double click), on Close, on Esc or on a click outside it.
+    fn sessions_window(&mut self, ctx: &egui::Context) {
+        if !self.show_sessions {
+            return;
+        }
+        let live_hash = self.live_session.as_ref().filter(|_| self.conn == ConnState::Live).map(|v| v.hash.clone());
+        let connected = self.is_connected();
+        let screen = ctx.content_rect().size();
+        let width = (screen.x - 80.0).clamp(420.0, 1000.0);
+        // Room for the heading, the database row, buttons and Close.
+        let table_h = (screen.y - 320.0).clamp(120.0, 480.0);
+        let mut open_row = None;
+        let modal = egui::Modal::new(egui::Id::unique("sessions")).show(ctx, |ui| {
+            ui.set_width(width);
+            ui.heading("Sessions");
+            ui.add_space(6.0);
+            open_row = sessions::show(ui, &mut self.settings.db_path, live_hash.as_deref(), connected, &mut self.vs.sessions, table_h);
+            ui.add_space(8.0);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.button("Close").clicked() {
+                    ui.close();
+                }
+            });
+        });
+        // A delete confirmation on top takes Esc and outside clicks for itself.
+        if modal.should_close() && self.vs.sessions.confirm_delete.is_none() {
+            self.show_sessions = false;
+        }
+        if let Some(row) = open_row {
+            self.show_sessions = false;
+            self.open_saved(row, ctx);
+        }
+    }
+
+    /// Keyboard shortcuts: Cmd/Ctrl+, opens the settings, Cmd/Ctrl+O the
+    /// sessions; 1 to 5 pick a tab
     /// ([`Tab::key`]) unless a text field has focus.
     fn shortcuts(&mut self, ctx: &egui::Context) {
         if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Comma)) {
             self.show_settings = true;
         }
+        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::O)) {
+            self.show_sessions = true;
+            self.vs.sessions.dirty = true;
+        }
         if ctx.memory(|m| m.focused().is_some()) {
             return;
         }
-        if self.inspect.is_some() && !self.show_settings && !self.show_connect && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+        if self.inspect.is_some() && !self.show_settings && !self.show_connect && !self.show_sessions && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
             self.inspect = None;
         }
         ctx.input(|i| {
@@ -1202,8 +1281,6 @@ impl eframe::App for TkmApp {
         self.check_pick(&win);
         win.mark = self.inspect.as_ref().map(|i| i.x);
         let tab = self.settings.tab;
-        let mut open_row = None;
-        let connected = self.is_connected();
         egui::CentralPanel::default().show(ui, |ui| {
             let v = match &self.saved {
                 Some(s) => View { now: &s.now, hist: &s.hist, win },
@@ -1219,21 +1296,15 @@ impl eframe::App for TkmApp {
                 Tab::Contexts => contexts::show(ui, &v, &mut self.vs.contexts),
                 Tab::Memory => memory::show(ui, &v),
                 Tab::Io => io::show(ui, &v),
-                Tab::Sessions => {
-                    let live_hash = self.live_session.as_ref().filter(|_| self.conn == ConnState::Live).map(|v| v.hash.clone());
-                    open_row = sessions::show(ui, &mut self.settings.db_path, live_hash.as_deref(), connected, &mut self.vs.sessions);
-                }
             }
         });
-        if let Some(row) = open_row {
-            self.open_saved(row, &ctx);
-        }
         if let Some(x) = widgets::take_plot_click(&ctx) {
             self.pick(x);
         }
 
         self.connect_window(&ctx);
         self.settings_window(&ctx);
+        self.sessions_window(&ctx);
 
         // Keep "last sample N s ago" fresh without busy repainting.
         ctx.request_repaint_after(std::time::Duration::from_secs(1));
@@ -1242,5 +1313,19 @@ impl eframe::App for TkmApp {
     /// Stores [`Settings`]; eframe calls this periodically and at exit.
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
         eframe::set_value(storage, eframe::APP_KEY, &self.settings);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn settings_with_the_old_sessions_tab_still_load() {
+        let s: Settings = ron::from_str("(tab: Sessions, window_secs: 60)").unwrap();
+        assert_eq!(s.tab, Tab::Overview);
+        assert_eq!(s.window_secs, 60);
+        let s: Settings = ron::from_str("(tab: Memory)").unwrap();
+        assert_eq!(s.tab, Tab::Memory);
     }
 }
