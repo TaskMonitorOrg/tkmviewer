@@ -168,12 +168,13 @@ impl Sim {
             p.io_r += (r1 * 40_000.0) as u64;
             p.io_w += (r2 * 20_000.0) as u64;
         }
-        // Occasional process churn.
-        if self.rng.f() < 0.15 && self.procs.len() > 30 {
+        // Process churn: about one exit and one new process a second, so
+        // each ProcInfo list differs from the one before.
+        if self.rng.f() < 0.5 && self.procs.len() > 35 {
             let k = 10 + self.rng.next() as usize % (self.procs.len() - 10);
             self.procs.remove(k);
         }
-        if self.rng.f() < 0.15 && self.procs.len() < 70 {
+        if self.rng.f() < 0.5 && self.procs.len() < 65 {
             let i = self.rng.next() as usize % NAMES.len() + NAMES.len();
             self.spawn(i);
         }

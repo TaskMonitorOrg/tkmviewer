@@ -439,6 +439,48 @@ mod tests {
         assert!(m.mem.is_none(), "no meminfo yet at 5 s");
     }
 
+    /// PIDs of the process list in `m`, sorted.
+    fn pids(m: &Model) -> Vec<u32> {
+        let mut v: Vec<u32> = m.procs.iter().map(|p| p.pid).collect();
+        v.sort_unstable();
+        v
+    }
+
+    #[test]
+    fn process_list_follows_proc_info_through_the_database() {
+        use crate::store;
+        // Every 2 s a new list: PIDs come and go, names repeat.
+        let lists: [&[u32]; 4] = [&[1, 2, 3], &[1, 3, 7], &[1, 7, 8, 9], &[1, 9]];
+        let path = std::env::temp_dir().join(format!("tkmviewer-test-{}-churn.db", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        {
+            let rec = store::Recorder::open(&path).unwrap();
+            rec.begin_session(monitor::SessionInfo { hash: "churn".into(), ..Default::default() }, Default::default(), 0);
+            for (i, list) in lists.iter().enumerate() {
+                let t = 100 + 2 * i as u64;
+                let entry = list.iter().map(|&pid| monitor::ProcInfoEntry { pid, comm: "sh".into(), ..Default::default() }).collect();
+                rec.sample(at(t, Payload::ProcInfo(monitor::ProcInfo { entry })));
+                rec.sample(at(t, Payload::SysProcStat(monitor::SysProcStat::default())));
+            }
+            rec.end_session(200);
+        }
+        let row = store::list_sessions(&path).unwrap().remove(0);
+        let mut got = vec![];
+        store::load_session(&path, row.id, |s| got.push(s), |_| {}).unwrap();
+        let _ = std::fs::remove_file(&path);
+        let samples: Vec<Arc<Sample>> = {
+            let mut v = got;
+            v.sort_by_key(|s| (s.times.system, s.times.monotonic));
+            v.into_iter().map(Arc::new).collect()
+        };
+        for (i, list) in lists.iter().enumerate() {
+            let t = 100 + 2 * i as u64;
+            // Saved session, interval ending at t; and a click at t + 1.
+            assert_eq!(pids(&snapshot_in(&samples, t.saturating_sub(1), t)), list.to_vec(), "saved at {t}");
+            assert_eq!(pids(&snapshot_on(&samples, TimeSource::System, t as f64 + 1.0)), list.to_vec(), "pick at {t}");
+        }
+    }
+
     #[test]
     fn interval_end_runs_to_session_end_for_all() {
         assert_eq!(interval_end(40, 100, 10), 50);
