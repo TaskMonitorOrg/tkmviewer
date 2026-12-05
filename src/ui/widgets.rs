@@ -728,7 +728,7 @@ pub fn fmt_mib(mib: f64) -> String {
     }
 }
 
-/// Session hash as shown in the UI: 16 lowercase hex digits.
+/// Session hash as shown in the UI: 16 uppercase hex digits.
 ///
 /// The device issues the hash as a decimal `u64` string, and the database
 /// keeps it that way; only the display is hex.
@@ -737,9 +737,9 @@ pub fn fmt_mib(mib: f64) -> String {
 /// * `hash` - Session hash, decimal.
 ///
 /// # Returns
-/// For example `deded6b172fe4db3` for 16059509378876591539; `hash` unchanged if it is not a number.
+/// For example `DEDED6B172FE4DB3` for 16059509378876591539; `hash` unchanged if it is not a number.
 pub fn fmt_session(hash: &str) -> String {
-    hash.parse::<u64>().map(|h| format!("{h:016x}")).unwrap_or_else(|_| hash.to_string())
+    hash.parse::<u64>().map(|h| format!("{h:016X}")).unwrap_or_else(|_| hash.to_string())
 }
 
 /// Memory size in KiB (as /proc/meminfo and smaps report it), scaled.
@@ -825,8 +825,8 @@ mod tests {
 
     #[test]
     fn session_hash_shows_in_hex() {
-        assert_eq!(fmt_session("16059509378876591539"), "deded6b172fe4db3");
-        assert_eq!(fmt_session("255"), "00000000000000ff");
+        assert_eq!(fmt_session("16059509378876591539"), "DEDED6B172FE4DB3");
+        assert_eq!(fmt_session("255"), "00000000000000FF");
         assert_eq!(fmt_session("abc"), "abc");
     }
 }
