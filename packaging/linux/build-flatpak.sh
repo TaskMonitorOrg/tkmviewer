@@ -6,14 +6,23 @@
 #   packaging/linux/build-flatpak.sh            build and install
 #   packaging/linux/build-flatpak.sh --bundle   also write target/ro.tribootech.taskmonitor.viewer.flatpak
 #
-# Needs flatpak, flatpak-builder, the Flathub remote, and flatpak-cargo-generator
-# (FLATPAK_CARGO_GENERATOR may point to flatpak-cargo-generator.py instead).
+# Needs flatpak, flatpak-builder, the Flathub remote, and flatpak-cargo-generator:
+# set FLATPAK_CARGO_GENERATOR to flatpak-cargo-generator.py from a
+# flatpak-builder-tools clone, or have a flatpak-cargo-generator command on the PATH.
 set -eu
 
 id=ro.tribootech.taskmonitor.viewer
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../.." && pwd)
 gen=${FLATPAK_CARGO_GENERATOR:-flatpak-cargo-generator}
+case "$gen" in
+    *.py) [ -f "$gen" ] || { echo "FLATPAK_CARGO_GENERATOR: $gen not found" >&2; exit 1; } ;;
+    *) command -v "$gen" >/dev/null || {
+        echo "flatpak-cargo-generator not found: set FLATPAK_CARGO_GENERATOR to" >&2
+        echo "flatpak-cargo-generator.py from a flatpak-builder-tools clone (see README.md)" >&2
+        exit 1
+    } ;;
+esac
 
 # Flatpak builds run offline: list every crate in Cargo.lock as a source.
 case "$gen" in

@@ -202,18 +202,35 @@ References: [Signing Mac software with Developer ID](https://developer.apple.com
 
 ### Linux: Flatpak
 
-Linux is supported as a Flatpak. Install the tools and the Flathub remote:
+Linux is supported as a Flatpak. Install the tools and the Flathub remote.
+
+Fedora:
 
 ```bash
-sudo apt install flatpak flatpak-builder     # Fedora: sudo dnf install flatpak flatpak-builder
-flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
-pipx install "git+https://github.com/flatpak/flatpak-builder-tools.git#subdirectory=cargo"
+sudo dnf install flatpak flatpak-builder git python3-aiohttp python3-tomlkit python3-pyyaml
 ```
 
-The last line installs `flatpak-cargo-generator`. Flatpak builds run
-offline, so it turns `Cargo.lock` into a list of crate downloads
-(`packaging/linux/generated-cargo-sources.json`, not committed). Then build
-and install for the current user:
+Debian or Ubuntu:
+
+```bash
+sudo apt install flatpak flatpak-builder git python3-aiohttp python3-tomlkit python3-yaml
+```
+
+Then, on either:
+
+```bash
+flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+git clone --depth 1 https://github.com/flatpak/flatpak-builder-tools.git ~/flatpak-builder-tools
+export FLATPAK_CARGO_GENERATOR=~/flatpak-builder-tools/cargo/flatpak-cargo-generator.py
+```
+
+Flatpak builds run offline, so `flatpak-cargo-generator.py` turns
+`Cargo.lock` into a list of crate downloads
+(`packaging/linux/generated-cargo-sources.json`, not committed). It is a
+single script, not an installable command: `pipx install` of that folder
+succeeds but puts nothing on the `PATH`. `build-flatpak.sh` runs it with
+`python3` from `FLATPAK_CARGO_GENERATOR`, or runs a `flatpak-cargo-generator`
+command if one is on the `PATH`. Then build and install for the current user:
 
 ```bash
 packaging/linux/build-flatpak.sh
