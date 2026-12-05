@@ -426,9 +426,9 @@ impl TkmApp {
                     self.settings.tab = t;
                 }
             }
-            // Narrow windows drop the combo box captions so nothing overlaps
-            // the tabs; the combo boxes keep their tooltips.
-            let captions = ui.available_width() > 620.0;
+            // The combo boxes are named by their tooltips. Narrow windows get
+            // short time source names so nothing overlaps the tabs.
+            let roomy = ui.available_width() > 620.0;
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 egui::widgets::global_theme_preference_buttons(ui);
                 if self.is_connected() {
@@ -454,25 +454,25 @@ impl TkmApp {
                         }
                     })
                     .response
-                    .on_hover_text(hint);
-                if captions {
-                    ui.label(RichText::new(if self.saved.is_some() { "Interval" } else { "Window" }).color(color::dim()));
-                }
+                    .on_hover_ui(|ui| {
+                        ui.label(RichText::new(if self.saved.is_some() { "Interval" } else { "Window" }).strong());
+                        ui.label(hint);
+                    });
                 let short = |s: TimeSource| s.label().trim_end_matches(" time");
-                let src_text = if captions { self.settings.time_source.label() } else { short(self.settings.time_source) };
+                let src_text = if roomy { self.settings.time_source.label() } else { short(self.settings.time_source) };
                 egui::ComboBox::from_id_salt("timesrc")
                     .selected_text(src_text)
-                    .width(if captions { 120.0 } else { 84.0 })
+                    .width(if roomy { 120.0 } else { 84.0 })
                     .show_ui(ui, |ui| {
                         for s in TimeSource::ALL {
                             ui.selectable_value(&mut self.settings.time_source, s, s.label());
                         }
                     })
                     .response
-                    .on_hover_text("Clock for the chart time axis. Monotonic shows the device's raw CLOCK_MONOTONIC seconds.");
-                if captions {
-                    ui.label(RichText::new("Time Source").color(color::dim()));
-                }
+                    .on_hover_ui(|ui| {
+                        ui.label(RichText::new("Time Source").strong());
+                        ui.label("Clock for the chart time axis. Monotonic shows the device's raw CLOCK_MONOTONIC seconds.");
+                    });
             });
         });
     }
