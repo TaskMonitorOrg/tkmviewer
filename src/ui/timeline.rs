@@ -26,30 +26,47 @@ const LOOKBACK_SECS: u64 = 300;
 /// Saved models only hold the shown window, so they keep every point in it.
 const SAVED_CAP: usize = 1 << 24;
 
+/// Identifies a built `hist` model: `(cursor, interval)`.
 type Key = (u64, u64);
 
+/// A saved session opened for playback.
 pub struct Saved {
+    /// The session as listed in the database.
     pub row: SessionRow,
+    /// Metadata for the session strip.
     pub view: SessionView,
+    /// Every sample, sorted by SystemTime (then MonotonicTime).
     samples: Arc<Vec<Arc<Sample>>>,
     /// CPU total (%) against SystemTime seconds, the whole session.
     timeline: Vec<[f64; 2]>,
+    /// SystemTime seconds of the first sample.
     pub start: u64,
+    /// SystemTime seconds of the last sample.
     pub end: u64,
     /// SystemTime seconds of the selected point.
     pub cursor: u64,
     /// State at the cursor, for tables and meters.
     pub now: Model,
+    /// Cursor `now` was built for.
     now_at: u64,
     /// Series for the charts.
     pub hist: Model,
+    /// Cursor and interval `hist` was built for.
     hist_key: Option<Key>,
+    /// A `hist` being built on a worker thread.
     pending: Option<(Key, Receiver<Model>)>,
 }
 
 impl Saved {
     /// Sorts the samples and builds the models for the start of the session.
     /// Runs on the loader thread.
+    ///
+    /// # Arguments
+    /// * `row` - The session row.
+    /// * `view` - Metadata for the session strip.
+    /// * `samples` - Every sample of the session, from
+    ///   [`crate::store::load_session`], in any order.
+    /// * `interval` - Chart interval in seconds (0 = to the end).
     pub fn new(row: SessionRow, view: SessionView, mut samples: Vec<Sample>, interval: u64) -> Self {
         samples.sort_by_key(|s| (s.times.system, s.times.monotonic));
         let timeline = samples
@@ -80,12 +97,20 @@ impl Saved {
         }
     }
 
+    /// Number of samples in the session.
     pub fn sample_count(&self) -> usize {
         self.samples.len()
     }
 
-    /// Chart window on `src`: the cursor is a SystemTime, so for the other
-    /// clocks it maps through the sample at (or just after) the cursor.
+    /// Chart window from the cursor.
+    ///
+    /// The cursor is a SystemTime, so for the other clocks it maps through
+    /// the sample at (or just before) the cursor. The window stops at the
+    /// session end and is at least 10 s wide.
+    ///
+    /// # Arguments
+    /// * `interval` - Window length in seconds (0 = to the end).
+    /// * `src` - Clock of the chart axis.
     pub fn window(&self, interval: u64, src: TimeSource) -> PlotWindow {
         let at = |t: u64| {
             let i = upper(&self.samples, t).saturating_sub(1);
@@ -99,6 +124,14 @@ impl Saved {
     }
 
     /// Keeps `now` and `hist` in step with the cursor and interval.
+    ///
+    /// `now` is rebuilt right away (it only needs the samples just before
+    /// the cursor); `hist` is rebuilt on a worker thread and swapped in when
+    /// ready, while the previous one stays on screen. Call every frame.
+    ///
+    /// # Arguments
+    /// * `interval` - Chart interval in seconds (0 = to the end).
+    /// * `ctx` - For repaint requests while a build is pending.
     pub fn update(&mut self, interval: u64, ctx: &egui::Context) {
         if self.now_at != self.cursor {
             self.now = snapshot_at(&self.samples, self.cursor);
@@ -131,10 +164,12 @@ impl Saved {
         }
     }
 
+    /// Whether a chart model is being built.
     pub fn is_building(&self) -> bool {
         self.pending.is_some()
     }
 
+    /// Moves the cursor, clamped to the session.
     fn set_cursor(&mut self, t: u64) {
         self.cursor = t.clamp(self.start, self.end);
     }
@@ -165,6 +200,7 @@ fn tail_at(samples: &[Arc<Sample>], t: u64) -> Vec<Arc<Sample>> {
     out
 }
 
+/// The state at `t` for tables and meters (built from [`tail_at`]).
 fn snapshot_at(samples: &[Arc<Sample>], t: u64) -> Model {
     let mut m = Model::with_caps(SAVED_CAP, SAVED_CAP);
     for s in tail_at(samples, t) {
@@ -188,6 +224,7 @@ fn history(samples: &[Arc<Sample>], t: u64, interval: u64) -> Model {
     m
 }
 
+/// SystemTime seconds as local `YYYY-mm-dd HH:MM:SS`.
 fn fmt_time(secs: u64) -> String {
     chrono::DateTime::from_timestamp(secs as i64, 0)
         .map(|d| d.with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M:%S").to_string())
@@ -196,6 +233,15 @@ fn fmt_time(secs: u64) -> String {
 
 /// The timeline strip: step buttons, the cursor time, and CPU total over the
 /// whole session. Click or drag on the chart to move the cursor.
+///
+/// The buttons jump to the start or end and step back or forward by one
+/// interval (one minute when the interval is "All"). The shaded span shows
+/// what the charts cover.
+///
+/// # Arguments
+/// * `ui` - Where to add the strip.
+/// * `s` - The session; its cursor is updated.
+/// * `interval` - Chart interval in seconds (0 = to the end).
 pub fn strip(ui: &mut Ui, s: &mut Saved, interval: u64) {
     let step = if interval == 0 { 60 } else { interval };
     ui.horizontal(|ui| {

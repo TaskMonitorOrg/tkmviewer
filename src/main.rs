@@ -2,12 +2,25 @@
 //!
 //! Without a device argument the app opens the connect dialog (or the last
 //! device). With one it connects right away.
+//!
+//! Log output goes to stderr through `env_logger`; set `RUST_LOG` (for
+//! example `RUST_LOG=debug`) to change the level.
 
 use std::path::PathBuf;
 
 use tkmviewer::client::{DEFAULT_PORT, DeviceTarget};
 use tkmviewer::ui::TkmApp;
 
+/// Parses the device argument of the command line.
+///
+/// # Arguments
+/// * `s` - `[NAME@]HOST[:PORT]`; HOST may be an IPv6 address in brackets
+///   (`[fe80::1]:3357`). A bare IPv6 address without brackets is taken as
+///   the host with the default port.
+///
+/// # Returns
+/// The target. NAME defaults to HOST and PORT to
+/// [`DEFAULT_PORT`]; an unparsable port also falls back to the default.
 fn parse_target(s: &str) -> DeviceTarget {
     let (name, rest) = match s.split_once('@') {
         Some((n, r)) => (n.to_string(), r),
@@ -29,6 +42,10 @@ fn parse_target(s: &str) -> DeviceTarget {
     DeviceTarget { name, address, port }
 }
 
+/// Parses the arguments and runs the app until its window closes.
+///
+/// # Returns
+/// The eframe result (window or renderer start-up errors).
 fn main() -> eframe::Result {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
 

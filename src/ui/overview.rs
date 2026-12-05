@@ -1,4 +1,10 @@
 //! btop-like dashboard: CPU, memory, pressure, top processes, disks, events.
+//!
+//! Three rows of boxes split the window height; the CPU and memory charts
+//! use the short live window, the others the window from the top bar.
+//!
+//! # See also
+//! btop, the layout this follows: <https://github.com/aristocratos/btop>
 
 use egui::{RichText, Ui};
 
@@ -6,6 +12,12 @@ use super::ViewState;
 use super::widgets::{self as w, FILL, PlotWindow, Series, View, color, panel_h, time_plot};
 use crate::model::Model;
 
+/// Draws the Overview tab, or a waiting message before the first sample.
+///
+/// # Arguments
+/// * `ui` - The central panel.
+/// * `v` - Models and chart windows to draw from.
+/// * `_vs` - View state (unused here).
 pub fn show(ui: &mut Ui, v: &View, _vs: &mut ViewState) {
     let (m, hm, win) = (v.now, v.hist, v.win);
     if m.samples == 0 {
@@ -32,6 +44,12 @@ pub fn show(ui: &mut Ui, v: &View, _vs: &mut ViewState) {
     });
 }
 
+/// CPU box: usage chart (grows with the window) and the per-core list
+/// (sized to fit, up to four columns).
+///
+/// # Arguments
+/// * `m` - Model for the values; `hm` - model for the chart.
+/// * `win` - Chart window; `h` - box height.
 fn cpu_box(ui: &mut Ui, m: &Model, hm: &Model, win: PlotWindow, h: f32) {
     let total = m.cpu.as_ref().and_then(|c| c.cpu.as_ref()).map(|c| c.all).unwrap_or(0);
     panel_h(ui, &format!("CPU  {total}%"), h, |ui| {
@@ -92,6 +110,7 @@ fn cpu_box(ui: &mut Ui, m: &Model, hm: &Model, win: PlotWindow, h: f32) {
     });
 }
 
+/// Memory box: used/available/cached/swap meters and the usage chart.
 fn mem_box(ui: &mut Ui, m: &Model, hm: &Model, win: PlotWindow, h: f32) {
     panel_h(ui, "Memory", h, |ui| {
         if let Some(mem) = &m.mem {
@@ -118,6 +137,8 @@ fn mem_box(ui: &mut Ui, m: &Model, hm: &Model, win: PlotWindow, h: f32) {
     });
 }
 
+/// Pressure box: PSI avg10 meters and chart (or a note when the kernel
+/// or device has no PSI).
 fn pressure_box(ui: &mut Ui, m: &Model, hm: &Model, win: PlotWindow, h: f32) {
     panel_h(ui, "Pressure (PSI avg10)", h, |ui| {
         if let Some(p) = &m.psi {
@@ -144,6 +165,7 @@ fn pressure_box(ui: &mut Ui, m: &Model, hm: &Model, win: PlotWindow, h: f32) {
     });
 }
 
+/// Top processes box: as many of the busiest processes as fit.
 fn top_procs_box(ui: &mut Ui, m: &Model, h: f32) {
     panel_h(ui, &format!("Top processes ({} total)", m.procs.len()), h, |ui| {
         let mut v: Vec<_> = m.procs.iter().collect();
@@ -166,6 +188,7 @@ fn top_procs_box(ui: &mut Ui, m: &Model, h: f32) {
     });
 }
 
+/// Disks and events box: busiest disks and process event counters.
 fn io_box(ui: &mut Ui, m: &Model, hm: &Model, win: PlotWindow, h: f32) {
     panel_h(ui, "Disks & events", h, |ui| {
         let mut shown = 0;

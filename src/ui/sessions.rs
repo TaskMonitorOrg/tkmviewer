@@ -1,4 +1,7 @@
 //! Sessions stored in the SQLite database: browse, open, delete.
+//!
+//! Any database in the TkmReader schema can be opened (see
+//! [`crate::store`]); deleting asks for confirmation first.
 
 use std::path::PathBuf;
 
@@ -8,16 +11,27 @@ use egui_extras::{Column, TableBuilder};
 use super::widgets::{self as w, color};
 use crate::store::{self, SessionRow};
 
+/// State of the Sessions tab.
 #[derive(Default)]
 pub struct State {
+    /// Re-read the session list on the next frame.
     pub dirty: bool,
+    /// Sessions of the current database, newest first.
     pub rows: Vec<SessionRow>,
+    /// Why the list couldn't be read, shown above the table.
     pub error: Option<String>,
+    /// Selected session id.
     pub selected: Option<i64>,
+    /// Session waiting for the user to confirm its deletion.
     pub confirm_delete: Option<SessionRow>,
 }
 
 impl State {
+    /// Re-reads the session list.
+    ///
+    /// # Arguments
+    /// * `path` - Database file. A missing file is not an error: it is
+    ///   created when the first session is recorded.
     pub fn refresh(&mut self, path: &std::path::Path) {
         self.dirty = false;
         if !path.exists() {
@@ -38,7 +52,19 @@ impl State {
     }
 }
 
-/// Returns a session the user asked to open.
+/// Draws the Sessions tab.
+///
+/// # Arguments
+/// * `ui` - The central panel.
+/// * `db_path` - Current database; "Open database…" changes it.
+/// * `live_hash` - Hash of the session being recorded, which can't be
+///   deleted.
+/// * `connected` - Whether a device is connected (the database can't be
+///   switched then).
+/// * `st` - Tab state.
+///
+/// # Returns
+/// A session the user asked to open (button or double click).
 pub fn show(ui: &mut Ui, db_path: &mut PathBuf, live_hash: Option<&str>, connected: bool, st: &mut State) -> Option<SessionRow> {
     if st.dirty {
         st.refresh(db_path);

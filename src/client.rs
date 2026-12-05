@@ -5,6 +5,22 @@
 //! on the lane timers the device announced in `SessionInfo`. Intervals,
 //! sources and keep-alive all come from the device (taskmonitor.conf); nothing
 //! is hard-coded here except connection timeouts and the reconnect delay.
+//!
+//! # Protocol
+//! 1. The client connects and sends a `collector::Message` of type
+//!    `Descriptor` (its id seeds the session hash on the device).
+//! 2. It sends `Request(CreateSession)`; the device answers with a
+//!    `monitor::Message` of type `SetSession` carrying a `SessionInfo`
+//!    (lane intervals and sources, keep-alive interval, core count, ...).
+//! 3. The client sends `GetStartupData` once, then one `Get*` request per
+//!    data source on each lane's timer, plus `KeepAlive` when idle.
+//! 4. The device answers every request with `Data` messages, which become
+//!    [`ClientEvent::Sample`]s.
+//!
+//! # See also
+//! - TaskMonitor: <https://gitlab.com/taskmonitor/taskmonitor>
+//!   (`taskmonitor.conf` sets the lanes)
+//! - [`crate::wire`] for the framing.
 
 use std::io::{ErrorKind, Read, Write};
 use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
@@ -21,19 +37,29 @@ use crate::proto::{
 use crate::sample::{Sample, now_secs};
 use crate::wire::{FrameDecoder, encode_frame, pack, to_monitor, unpack};
 
+/// TaskMonitor's default TCP port.
 pub const DEFAULT_PORT: u16 = 3357;
+/// Time allowed for the TCP connect to each resolved address.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
+/// Write timeout on the socket.
 const IO_TIMEOUT: Duration = Duration::from_secs(3);
+/// Time the device has to answer `CreateSession`.
 const SESSION_REPLY_TIMEOUT: Duration = Duration::from_secs(3);
+/// Pause before reconnecting after a lost connection.
 const RECONNECT_DELAY: Duration = Duration::from_secs(3);
+/// Socket read timeout; also how often lane timers and commands are checked.
 const POLL_TICK: Duration = Duration::from_millis(50);
 /// Extra silence tolerated beyond the longest lane interval before resetting.
 const SILENCE_MARGIN: Duration = Duration::from_secs(5);
 
+/// A TaskMonitor device to connect to.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct DeviceTarget {
+    /// Display name; also part of recorded session names.
     pub name: String,
+    /// Host name or IP address.
     pub address: String,
+    /// TCP port (default [`DEFAULT_PORT`]).
     pub port: u16,
 }
 
@@ -47,9 +73,13 @@ impl Default for DeviceTarget {
     }
 }
 
+/// Settings for one client thread ([`spawn`]).
 #[derive(Debug, Clone)]
 pub struct ClientConfig {
+    /// Device to connect to.
     pub target: DeviceTarget,
+    /// Reconnect after [`RECONNECT_DELAY`] when the connection is lost; each
+    /// reconnect starts a new session.
     pub auto_reconnect: bool,
     /// Descriptor id sent to the device; it seeds the session hash.
     pub descriptor_id: String,
@@ -57,44 +87,80 @@ pub struct ClientConfig {
 
 /// One polling lane as announced by the device.
 #[derive(Debug, Clone)]
+///
+/// TaskMonitor groups its data sources in three lanes (fast, pace, slow),
+/// each polled at its own interval from `taskmonitor.conf`.
 pub struct LaneInfo {
+    /// `"fast"`, `"pace"` or `"slow"`.
     pub name: &'static str,
+    /// Polling interval; zero means the lane is off.
     pub interval: Duration,
+    /// Data sources requested on each tick.
     pub sources: Vec<DataSource>,
 }
 
+/// What the client thread reports, in order, to the sink given to [`spawn`].
 #[derive(Debug, Clone)]
 #[allow(clippy::large_enum_variant)]
 pub enum ClientEvent {
-    Connecting { attempt: u32, target: DeviceTarget },
-    Connected { peer: SocketAddr },
-    SessionStarted {
-        info: monitor::SessionInfo,
-        lanes: Vec<LaneInfo>,
+    /// A connection attempt is starting.
+    Connecting {
+        /// 1 for the first attempt, then counting reconnects.
+        attempt: u32,
+        /// Device being connected to.
         target: DeviceTarget,
+    },
+    /// TCP is up and the Descriptor was sent.
+    Connected {
+        /// Resolved address of the device.
+        peer: SocketAddr,
+    },
+    /// The device accepted `CreateSession`; samples follow.
+    SessionStarted {
+        /// The device's `SessionInfo` reply.
+        info: monitor::SessionInfo,
+        /// Lanes decoded from `info` (see [`lanes_of`]).
+        lanes: Vec<LaneInfo>,
+        /// Device the session belongs to.
+        target: DeviceTarget,
+        /// Host time the session started, seconds since the epoch.
         started: u64,
     },
+    /// A decoded data sample.
     Sample(Arc<Sample>),
+    /// A `Status` reply from the device (request results, errors).
     Status(monitor::Status),
-    Disconnected { reason: String },
+    /// The connection ended, by request or by error.
+    Disconnected {
+        /// Human-readable cause, shown in the status bar.
+        reason: String,
+    },
+    /// The thread is about to exit; no more events follow.
     Finished,
 }
 
+/// Messages from the [`ClientHandle`] to its thread.
 enum Command {
+    /// Close the connection and end the thread.
     Stop,
 }
 
+/// Owner's handle to a client thread. Dropping it stops the client.
 pub struct ClientHandle {
+    /// Command channel to the thread.
     cmd: Sender<Command>,
+    /// The thread, for [`is_finished`](Self::is_finished).
     join: Option<JoinHandle<()>>,
 }
 
 impl ClientHandle {
-    /// Ask the client to disconnect; does not block.
+    /// Asks the client to disconnect; does not block. The thread sends
+    /// [`ClientEvent::Disconnected`] and [`ClientEvent::Finished`] and exits.
     pub fn stop(&self) {
         let _ = self.cmd.send(Command::Stop);
     }
 
+    /// Whether the client thread has exited.
     pub fn is_finished(&self) -> bool {
         self.join.as_ref().is_none_or(|j| j.is_finished())
     }
@@ -106,7 +172,18 @@ impl Drop for ClientHandle {
     }
 }
 
-/// Start a client thread. `sink` receives every event on that thread.
+/// Starts a client thread.
+///
+/// # Arguments
+/// * `cfg` - Device and reconnect settings.
+/// * `sink` - Called on the client thread for every [`ClientEvent`]; it
+///   should only queue the event (e.g. send it on a channel) and return.
+///
+/// # Returns
+/// The handle that stops the thread.
+///
+/// # Panics
+/// If the OS refuses to create a thread.
 pub fn spawn<F>(cfg: ClientConfig, sink: F) -> ClientHandle
 where
     F: Fn(ClientEvent) + Send + 'static,
@@ -122,11 +199,20 @@ where
     }
 }
 
+/// How one connection ended.
 enum Exit {
+    /// The owner asked to stop.
     Stopped,
+    /// The connection failed or was lost; the reason is given.
     Lost(String),
 }
 
+/// Client thread body: connects, runs the session, reconnects if asked.
+///
+/// # Arguments
+/// * `cfg` - Device and reconnect settings.
+/// * `rx` - Commands from the [`ClientHandle`].
+/// * `sink` - Receives every event.
 fn run<F: Fn(ClientEvent)>(cfg: ClientConfig, rx: Receiver<Command>, sink: F) {
     let mut attempt = 0;
     loop {
@@ -155,12 +241,19 @@ fn run<F: Fn(ClientEvent)>(cfg: ClientConfig, rx: Receiver<Command>, sink: F) {
     sink(ClientEvent::Finished);
 }
 
+/// An open TCP connection to the device.
 struct Conn {
+    /// The socket (read timeout [`POLL_TICK`]).
     stream: TcpStream,
+    /// When something was last sent, for keep-alive timing.
     last_tx: Instant,
 }
 
 impl Conn {
+    /// Sends one envelope as a frame.
+    ///
+    /// # Errors
+    /// A message for the status bar when encoding or writing fails.
     fn send_env(&mut self, env: &crate::proto::Envelope) -> Result<(), String> {
         let frame = encode_frame(env).map_err(|e| e.to_string())?;
         self.stream
@@ -170,6 +263,10 @@ impl Conn {
         Ok(())
     }
 
+    /// Sends a `collector::Request` of type `t` (its id is the type name).
+    ///
+    /// # Errors
+    /// As [`send_env`](Self::send_env).
     fn request(&mut self, t: Req) -> Result<(), String> {
         let id = t.as_str_name().to_string();
         self.send_env(&to_monitor(&collector::Request {
@@ -180,6 +277,16 @@ impl Conn {
     }
 }
 
+/// Resolves the target and connects to the first address that answers.
+///
+/// # Arguments
+/// * `target` - Device to connect to.
+///
+/// # Returns
+/// The connected stream and the address it reached.
+///
+/// # Errors
+/// A message naming the resolve failure or the last connect failure.
 fn open(target: &DeviceTarget) -> Result<(TcpStream, SocketAddr), String> {
     let addrs: Vec<SocketAddr> = (target.address.as_str(), target.port)
         .to_socket_addrs()
@@ -195,12 +302,23 @@ fn open(target: &DeviceTarget) -> Result<(TcpStream, SocketAddr), String> {
     Err(last_err)
 }
 
+/// A lane being polled on this connection.
 struct Lane {
+    /// Polling interval.
     interval: Duration,
+    /// Requests sent on each tick.
     requests: Vec<Req>,
+    /// When the next tick is due.
     next: Instant,
 }
 
+/// The request that polls a data source.
+///
+/// # Arguments
+/// * `src` - Data source from `SessionInfo`.
+///
+/// # Returns
+/// The matching `Get*` request type.
 pub fn request_for(src: DataSource) -> Req {
     match src {
         DataSource::ProcInfo => Req::GetProcInfo,
@@ -217,6 +335,14 @@ pub fn request_for(src: DataSource) -> Req {
     }
 }
 
+/// Decodes the three lanes of a `SessionInfo`.
+///
+/// # Arguments
+/// * `info` - The device's session reply.
+///
+/// # Returns
+/// Fast, pace and slow lanes in that order. Unknown source numbers are
+/// dropped; disabled lanes are kept with their zero interval.
 pub fn lanes_of(info: &monitor::SessionInfo) -> Vec<LaneInfo> {
     let conv = |v: &[i32]| -> Vec<DataSource> {
         v.iter().filter_map(|s| DataSource::try_from(*s).ok()).collect()
@@ -240,6 +366,20 @@ pub fn lanes_of(info: &monitor::SessionInfo) -> Vec<LaneInfo> {
     ]
 }
 
+/// Runs one connection from TCP connect until it ends.
+///
+/// Sends the Descriptor and `CreateSession`, waits for `SetSession`, then
+/// loops: read and decode frames, forward samples, poll due lanes, send
+/// keep-alives, and give up after a silence longer than the longest lane
+/// interval plus [`SILENCE_MARGIN`].
+///
+/// # Arguments
+/// * `cfg` - Device settings.
+/// * `rx` - Commands from the [`ClientHandle`].
+/// * `sink` - Receives every event.
+///
+/// # Returns
+/// Why the connection ended.
 fn connection<F: Fn(ClientEvent)>(cfg: &ClientConfig, rx: &Receiver<Command>, sink: &F) -> Exit {
     let (stream, peer) = match open(&cfg.target) {
         Ok(s) => s,

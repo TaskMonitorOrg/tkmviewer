@@ -1,6 +1,12 @@
 //! Connect to a device without the GUI, record for N seconds, print a summary.
 //!
-//!   cargo run --example headless_record -- HOST[:PORT] SECONDS DB_FILE
+//! ```text
+//! cargo run --example headless_record -- HOST[:PORT] SECONDS DB_FILE
+//! ```
+//!
+//! Defaults: `127.0.0.1`, port [`client::DEFAULT_PORT`], 8 seconds,
+//! `headless.db`. After recording it reads the session back with
+//! [`load_session`] to check the round trip.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -9,6 +15,13 @@ use std::time::Duration;
 use tkmviewer::client::{self, ClientConfig, ClientEvent, DeviceTarget};
 use tkmviewer::store::{Recorder, list_sessions, load_session};
 
+/// Records, stops the client, then lists the sessions and counts the
+/// samples read back.
+///
+/// # Panics
+///
+/// When the database cannot be opened, the port is not a number, or no
+/// session was recorded.
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let (host, port) = match args.first().map(|s| s.rsplit_once(':')) {

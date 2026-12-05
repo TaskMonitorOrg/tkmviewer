@@ -1,6 +1,25 @@
 //! egui application: top bar with tabs, session strip, the active view, and a
 //! status bar. All network and SQLite work runs on background threads; this
 //! module only drains their events and draws.
+//!
+//! # Data flow
+//!
+//! 1. [`TkmApp::connect`] starts a [`crate::client`] thread. Its callback tees
+//!    every [`ClientEvent`] to the [`Recorder`] (when recording) and to an
+//!    mpsc channel, then asks egui for a repaint.
+//! 2. Each frame, [`TkmApp::drain_events`] feeds samples into the live
+//!    [`Model`]; [`TkmApp::poll_loading`] picks up a saved session that
+//!    [`TkmApp::open_saved`] loads on a worker thread.
+//! 3. The active view draws from a [`View`]: the live model, or a saved
+//!    session's [`Saved::now`] snapshot and [`Saved::hist`] history.
+//!
+//! The persistent part of the state ([`Settings`]) is stored by eframe
+//! (`eframe::App::save`) and restored in [`TkmApp::new`].
+//!
+//! # See also
+//!
+//! - egui immediate mode: <https://docs.rs/egui>
+//! - eframe application lifecycle: <https://docs.rs/eframe/latest/eframe/trait.App.html>
 
 mod contexts;
 mod io;
@@ -29,18 +48,28 @@ use crate::store::{Recorder, SessionRow};
 use timeline::Saved;
 use widgets::{PlotWindow, View, color};
 
+/// Top-level views, in tab order (keys 1 to 6 select them).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Tab {
+    /// btop-style dashboard ([`overview`]).
     Overview,
+    /// Process table with detail pane ([`processes`]).
     Processes,
+    /// Per-context totals ([`contexts`]).
     Contexts,
+    /// meminfo, vmstat and buddyinfo ([`memory`]).
     Memory,
+    /// Disks and wireless ([`io`]).
     Io,
+    /// Recorded sessions in the database ([`sessions`]).
     Sessions,
 }
 
 impl Tab {
+    /// Every tab, in the order shown in the top bar.
     const ALL: [Tab; 6] = [Tab::Overview, Tab::Processes, Tab::Contexts, Tab::Memory, Tab::Io, Tab::Sessions];
+
+    /// Text of the tab in the top bar.
     fn label(self) -> &'static str {
         match self {
             Tab::Overview => "Overview",
@@ -51,6 +80,11 @@ impl Tab {
             Tab::Sessions => "Sessions",
         }
     }
+    /// Keyboard shortcut that selects the tab (digits 1 to 6).
+    ///
+    /// # See also
+    ///
+    /// [`TkmApp::shortcuts`], which ignores the keys while a text field has focus.
     fn key(self) -> egui::Key {
         match self {
             Tab::Overview => egui::Key::Num1,
@@ -72,15 +106,20 @@ const WINDOWS: [(u64, &str); 7] = [(10, "10 s"), (60, "1 min"), (300, "5 min"), 
 /// Application theme chosen in the settings window.
 #[derive(Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub enum AppTheme {
+    /// Follow the OS light/dark setting.
     #[default]
     System,
+    /// Always light.
     Light,
+    /// Always dark.
     Dark,
 }
 
 impl AppTheme {
+    /// Every choice, in the order the settings window lists them.
     pub const ALL: [AppTheme; 3] = [AppTheme::System, AppTheme::Light, AppTheme::Dark];
 
+    /// Text shown in the settings window.
     pub fn label(self) -> &'static str {
         match self {
             AppTheme::System => "Follow System Settings",
@@ -89,6 +128,7 @@ impl AppTheme {
         }
     }
 
+    /// The matching egui preference, for [`platform::apply_theme`].
     fn preference(self) -> egui::ThemePreference {
         match self {
             AppTheme::System => egui::ThemePreference::System,
@@ -98,21 +138,34 @@ impl AppTheme {
     }
 }
 
+/// Everything the app remembers between runs.
+///
+/// Serialized with serde into eframe's storage under [`eframe::APP_KEY`];
+/// `#[serde(default)]` lets an older file without the newer fields load.
 #[derive(serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct Settings {
-    /// Application settings (settings window).
+    /// Application theme (settings window).
     pub theme: AppTheme,
+    /// Chart clock used at every start (settings window).
     pub default_time_source: TimeSource,
+    /// Chart window in seconds used at every start (settings window; 0 = all).
     pub default_window_secs: u64,
+    /// Device the connect dialog shows and [`TkmApp::connect`] uses.
     pub target: DeviceTarget,
+    /// Most recently used devices, newest first (at most 8).
     pub recent: Vec<DeviceTarget>,
+    /// Start a new session when the connection drops.
     pub auto_reconnect: bool,
+    /// Record live sessions into [`Self::db_path`].
     pub record: bool,
+    /// SQLite database for recording and for the Sessions tab.
     pub db_path: PathBuf,
-    /// Current choices in the top bar; they start from the defaults above.
+    /// Current chart clock in the top bar; starts from the default above.
     pub time_source: TimeSource,
+    /// Current chart window in the top bar; starts from the default above.
     pub window_secs: u64,
+    /// Tab shown at the last exit.
     pub tab: Tab,
 }
 
@@ -134,6 +187,18 @@ impl Default for Settings {
     }
 }
 
+/// Default database location: `tkmviewer/tkmviewer.db` in the platform data
+/// folder, or the current directory when there is none.
+///
+/// # Returns
+///
+/// For example `~/Library/Application Support/tkmviewer/tkmviewer.db` on
+/// macOS, `~/.local/share/tkmviewer/tkmviewer.db` on Linux and
+/// `%APPDATA%\tkmviewer\tkmviewer.db` on Windows.
+///
+/// # See also
+///
+/// [`dirs::data_dir`](https://docs.rs/dirs/latest/dirs/fn.data_dir.html)
 pub fn default_db_path() -> PathBuf {
     dirs::data_dir()
         .unwrap_or_else(|| PathBuf::from("."))
@@ -144,58 +209,120 @@ pub fn default_db_path() -> PathBuf {
 /// Session metadata shown in the session strip.
 #[derive(Clone)]
 pub struct SessionView {
+    /// Session name, as [`crate::store::session_name`] builds it.
     pub name: String,
+    /// Session hash the device assigned.
     pub hash: String,
+    /// `name (address:port)` of the device.
     pub device: String,
+    /// CPU cores the device reported.
     pub core_count: u32,
+    /// LibTaskMonitor version of the device (empty for saved sessions).
     pub libtkm_version: String,
+    /// Polling lanes from `SessionInfo` (empty for saved sessions).
     pub lanes: Vec<LaneInfo>,
+    /// Keep-alive interval in microseconds (0 for saved sessions).
     pub keep_alive_us: u64,
+    /// Start time, host seconds since the Unix epoch.
     pub started: u64,
+    /// End time, when the session has ended.
     pub ended: Option<u64>,
 }
 
+/// Connection state shown in the status bar.
 #[derive(Clone, PartialEq)]
 enum ConnState {
+    /// No client running.
     Idle,
+    /// TCP connect in progress; the attempt number (1 = first).
     Connecting(u32),
+    /// Connected; waiting for the device's `SessionInfo`.
     Handshake,
+    /// Session running; samples arrive.
     Live,
+    /// Connection dropped, with the reason.
     Lost(String),
 }
 
+/// Background load of a saved session ([`TkmApp::open_saved`]).
 pub enum Loading {
+    /// Nothing loading.
     Idle,
-    Running { rx: Receiver<Result<Saved, String>>, what: String },
+    /// A worker thread is reading a session.
+    Running {
+        /// Receives the loaded session or an error message.
+        rx: Receiver<Result<Saved, String>>,
+        /// Name of the session, for the status bar.
+        what: String,
+    },
 }
 
 /// Per-view UI state that survives across frames.
 #[derive(Default)]
 pub struct ViewState {
+    /// Processes tab: sort, filter, selection.
     pub procs: processes::State,
+    /// Contexts tab: sort and selection.
     pub contexts: contexts::State,
+    /// Sessions tab: cached session list.
     pub sessions: sessions::State,
 }
 
+/// The eframe application.
+///
+/// # See also
+///
+/// [`eframe::App`] for the per-frame [`ui`](eframe::App::ui) and
+/// [`save`](eframe::App::save) hooks this type implements.
 pub struct TkmApp {
+    /// Persistent settings.
     settings: Settings,
+    /// Sender cloned into the client callback.
     events_tx: Sender<ClientEvent>,
+    /// Drained every frame by [`Self::drain_events`].
     events_rx: Receiver<ClientEvent>,
+    /// Running network client, if any.
     client: Option<ClientHandle>,
+    /// SQLite recorder, shared with the client callback.
     recorder: Option<Arc<Recorder>>,
+    /// Connection state for the status bar.
     conn: ConnState,
+    /// Model fed by the live session.
     live: Model,
+    /// Metadata of the live (or last live) session.
     live_session: Option<SessionView>,
+    /// Saved session being browsed; takes precedence over live data.
     saved: Option<Saved>,
+    /// Saved session load in progress.
     loading: Loading,
+    /// Connect dialog open.
     show_connect: bool,
+    /// Settings window open.
     show_settings: bool,
+    /// Recent messages: (host time, text, is error); at most 200.
     log: VecDeque<(u64, String, bool)>,
+    /// Per-view UI state.
     vs: ViewState,
+    /// Screenshot tour, when `TKMVIEWER_SNAPSHOT_DIR` is set.
     tour: Option<snapshot::Tour>,
 }
 
 impl TkmApp {
+    /// Creates the app: sets up fonts and themes, restores [`Settings`],
+    /// applies the default time source and window, and connects or opens the
+    /// connect dialog.
+    ///
+    /// # Arguments
+    ///
+    /// * `cc` - eframe creation context (egui context and storage).
+    /// * `connect` - device from the command line; connects at once.
+    /// * `db` - database from `--db`; overrides the stored path.
+    ///
+    /// # Returns
+    ///
+    /// The app. Without `connect`, the connect dialog opens when no device
+    /// was used before. `TKMVIEWER_SNAPSHOT_SESSION` opens a saved session
+    /// instead (screenshot tours, see [`snapshot`]).
     pub fn new(cc: &eframe::CreationContext<'_>, connect: Option<DeviceTarget>, db: Option<PathBuf>) -> Self {
         platform::setup(&cc.egui_ctx);
         let mut settings: Settings = cc
@@ -250,6 +377,12 @@ impl TkmApp {
         app
     }
 
+    /// Logs a message (via [`log`]) and keeps it for the status bar.
+    ///
+    /// # Arguments
+    ///
+    /// * `msg` - the message.
+    /// * `error` - logged as a warning and shown in red when true.
     fn note(&mut self, msg: impl Into<String>, error: bool) {
         let msg = msg.into();
         if error {
@@ -263,6 +396,21 @@ impl TkmApp {
         }
     }
 
+    /// Connects to [`Settings::target`]: stops any running client, moves the
+    /// target to the front of the recent list, opens the recorder if
+    /// recording is on, and spawns a new client.
+    ///
+    /// The client callback records each event before forwarding it, so the
+    /// database does not depend on the UI keeping up. A failure to open the
+    /// database is noted and the session runs unrecorded.
+    ///
+    /// # Arguments
+    ///
+    /// * `ctx` - egui context, cloned into the callback to request repaints.
+    ///
+    /// # See also
+    ///
+    /// [`client::spawn`], [`Recorder::open`]
     fn connect(&mut self, ctx: &egui::Context) {
         self.disconnect();
         let target = self.settings.target.clone();
@@ -307,16 +455,24 @@ impl TkmApp {
         self.saved = None;
     }
 
+    /// Asks the running client to stop; it reports
+    /// [`ClientEvent::Finished`] when it has.
     fn disconnect(&mut self) {
         if let Some(c) = &self.client {
             c.stop();
         }
     }
 
+    /// True while a client thread is running (connected or retrying).
     fn is_connected(&self) -> bool {
         self.client.as_ref().is_some_and(|c| !c.is_finished())
     }
 
+    /// Applies every pending [`ClientEvent`]: connection state, a fresh
+    /// [`Model`] per session, samples, device errors and disconnects.
+    ///
+    /// Warns when the device's LibTaskMonitor version differs from the
+    /// vendored schema ([`SCHEMA_VERSION`]).
     fn drain_events(&mut self) {
         while let Ok(ev) = self.events_rx.try_recv() {
             match ev {
@@ -368,6 +524,11 @@ impl TkmApp {
         }
     }
 
+    /// Picks up a saved session once its worker thread is done, and switches
+    /// from the Sessions tab to Overview to show it.
+    ///
+    /// `TKMVIEWER_SNAPSHOT_CURSOR=N` puts the timeline cursor N seconds after
+    /// the session start (screenshot tours).
     fn poll_loading(&mut self) {
         if let Loading::Running { rx, .. } = &self.loading {
             match rx.try_recv() {
@@ -392,6 +553,18 @@ impl TkmApp {
         }
     }
 
+    /// Loads a recorded session on a worker thread; [`Self::poll_loading`]
+    /// shows it when ready.
+    ///
+    /// # Arguments
+    ///
+    /// * `row` - the session, from [`crate::store::list_sessions`].
+    /// * `ctx` - egui context, repainted as rows load and when done.
+    ///
+    /// # Errors
+    ///
+    /// A load failure ([`crate::store::load_session`]) is noted in the status
+    /// bar; the current view stays.
     pub fn open_saved(&mut self, row: SessionRow, ctx: &egui::Context) {
         let (tx, rx) = mpsc::channel();
         let path = self.settings.db_path.clone();
@@ -422,6 +595,8 @@ impl TkmApp {
         self.loading = Loading::Running { rx, what };
     }
 
+    /// The data the views show: the saved session's snapshot when one is
+    /// open, else the live model.
     fn model(&self) -> (&Model, Option<&SessionView>) {
         match &self.saved {
             Some(s) => (&s.now, Some(&s.view)),
@@ -430,6 +605,13 @@ impl TkmApp {
     }
 
     /// Chart windows: (interval window, CPU/memory window).
+    ///
+    /// # Returns
+    ///
+    /// For a saved session both come from [`Saved::window`]. Live, the first
+    /// spans [`Settings::window_secs`] back from the newest sample (or from
+    /// the first sample until the session is that long), and the second
+    /// always spans [`LIVE_FAST_SECS`].
     fn windows(&self) -> (PlotWindow, PlotWindow) {
         if let Some(s) = &self.saved {
             let w = s.window(self.settings.window_secs, self.settings.time_source);
@@ -450,6 +632,9 @@ impl TkmApp {
         (PlotWindow { src, from, to }, fast)
     }
 
+    /// Top bar: tabs, time source and window combo boxes, connect and
+    /// disconnect, and the settings button. On macOS it starts after the
+    /// traffic lights ([`platform::titlebar_inset`]).
     fn top_bar(&mut self, ui: &mut Ui) {
         ui.horizontal(|ui| {
             // macOS: the traffic lights sit here, over the unified title bar.
@@ -525,6 +710,9 @@ impl TkmApp {
         });
     }
 
+    /// Line under the tabs: mode icon ([`widgets::mode_icon`]), session
+    /// picker when not connected, session facts, and for a saved session the
+    /// timeline ([`timeline::strip`]).
     fn session_strip(&mut self, ui: &mut Ui) {
         let mut back_to_live = false;
         let mut open_row = None;
@@ -613,6 +801,8 @@ impl TkmApp {
         }
     }
 
+    /// Bottom bar: connection state, recorder statistics, sample age and
+    /// the latest message.
     fn status_bar(&mut self, ui: &mut Ui) {
         ui.horizontal(|ui| {
             let (dot, txt) = match &self.conn {
@@ -658,6 +848,9 @@ impl TkmApp {
         });
     }
 
+    /// Connect dialog: device name, address and port, recent devices,
+    /// auto-reconnect, recording and database path. Enter in a field or the
+    /// Connect button calls [`Self::connect`].
     fn connect_window(&mut self, ctx: &egui::Context) {
         if !self.show_connect {
             return;
@@ -803,6 +996,8 @@ impl TkmApp {
         }
     }
 
+    /// Keyboard shortcuts: Cmd/Ctrl+, opens the settings; 1 to 6 pick a tab
+    /// ([`Tab::key`]) unless a text field has focus.
     fn shortcuts(&mut self, ctx: &egui::Context) {
         if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Comma)) {
             self.show_settings = true;
@@ -820,6 +1015,14 @@ impl TkmApp {
     }
 }
 
+/// Builds the session strip data for a live session.
+///
+/// # Arguments
+///
+/// * `info` - the device's `SessionInfo` reply.
+/// * `lanes` - polling lanes derived from it ([`client::lanes_of`]).
+/// * `target` - device connected to.
+/// * `started` - host start time, seconds since the Unix epoch.
 fn session_view(info: &monitor::SessionInfo, lanes: Vec<LaneInfo>, target: &DeviceTarget, started: u64) -> SessionView {
     SessionView {
         name: crate::store::session_name(target, started),
@@ -835,6 +1038,9 @@ fn session_view(info: &monitor::SessionInfo, lanes: Vec<LaneInfo>, target: &Devi
 }
 
 impl eframe::App for TkmApp {
+    /// One frame: drain events, run the tour, draw the bars, the active view
+    /// and the dialogs, and schedule a repaint within a second so sample ages
+    /// stay current.
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         platform::sync_theme(&ctx);
@@ -906,6 +1112,7 @@ impl eframe::App for TkmApp {
         ctx.request_repaint_after(std::time::Duration::from_secs(1));
     }
 
+    /// Stores [`Settings`]; eframe calls this periodically and at exit.
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
         eframe::set_value(storage, eframe::APP_KEY, &self.settings);
     }

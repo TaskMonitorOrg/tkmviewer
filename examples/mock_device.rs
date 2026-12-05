@@ -1,6 +1,8 @@
 //! A fake TaskMonitor device for trying TkmViewer without hardware.
 //!
-//!   cargo run --example mock_device -- [--port 3357] [--fast-ms 1000] [--pace-ms 2000] [--slow-ms 5000]
+//! ```text
+//! cargo run --example mock_device -- [--port 3357] [--fast-ms 1000] [--pace-ms 2000] [--slow-ms 5000]
+//! ```
 //!
 //! Speaks the same TCP protocol as TaskMonitor's TCPServer/TCPCollector:
 //! reads the Descriptor, answers CreateSession with a SessionInfo carrying the
@@ -19,54 +21,92 @@ use tkmviewer::proto::{
 };
 use tkmviewer::wire::{FrameDecoder, encode_frame, pack, to_collector, unpack};
 
+/// xorshift64 pseudo-random generator; good enough for synthetic data and
+/// free of dependencies.
+///
+/// # See also
+///
+/// Marsaglia, "Xorshift RNGs", Journal of Statistical Software 8(14), 2003:
+/// <https://doi.org/10.18637/jss.v008.i14>
 struct Rng(u64);
 impl Rng {
+    /// Next 64-bit value (shifts 13, 7, 17). The state must not be zero.
     fn next(&mut self) -> u64 {
         self.0 ^= self.0 << 13;
         self.0 ^= self.0 >> 7;
         self.0 ^= self.0 << 17;
         self.0
     }
+    /// Uniform value in `[0, 1)` with a 1/10000 step.
     fn f(&mut self) -> f64 {
         (self.next() % 10_000) as f64 / 10_000.0
     }
+    /// Value in `lo..=hi`.
+    ///
+    /// # Panics
+    ///
+    /// When `hi < lo`.
     fn range(&mut self, lo: u64, hi: u64) -> u64 {
         lo + self.next() % (hi - lo + 1)
     }
 }
 
+/// One simulated process.
 struct Proc {
+    /// Process id.
     pid: u32,
+    /// Parent process id (0 for pid 1).
     ppid: u32,
+    /// Command name.
     comm: String,
+    /// Index into [`CONTEXTS`].
     ctx: usize,
+    /// Current CPU percent; random walk.
     cpu: f64,
+    /// Cumulative CPU time.
     cpu_time: u64,
+    /// Resident set size in KiB.
     rss: u64,
+    /// Open file descriptors.
     fds: u32,
+    /// Cumulative bytes read.
     io_r: u64,
+    /// Cumulative bytes written.
     io_w: u64,
 }
 
+/// State of the simulated device, advanced once a second by [`Sim::step`].
 struct Sim {
+    /// Random source.
     rng: Rng,
+    /// Pretend boot time (about 4 h ago), for the monotonic clock.
     boot: Instant,
+    /// CPU cores reported.
     cores: usize,
+    /// Running processes (30 to 70).
     procs: Vec<Proc>,
+    /// Next pid to hand out.
     next_pid: u32,
+    /// Per disk: cumulative (reads, writes, ms spent doing I/O).
     disk: [(u64, u64, u64); 2],
+    /// Cumulative vmstat counters.
     vm: [u64; 32],
+    /// Cumulative PSI `total` (µs) for cpu/memory/io, some and full.
     psi_total: [u64; 6],
+    /// MemAvailable in KiB; random walk.
     mem_avail: f64,
 }
 
+/// Simulated contexts: (name, context id).
 const CONTEXTS: [(&str, u64); 3] = [("root", 0x1a2b3c4d5e6f7081), ("container-app", 0x9abcdef012345678), ("container-db", 0x0fedcba987654321)];
+/// Process names; later copies get a `-N` suffix.
 const NAMES: [&str; 14] = [
     "systemd", "journald", "dbus-daemon", "NetworkManager", "sshd", "taskmonitor", "app-server", "worker", "postgres", "redis",
     "nginx", "cron", "udevd", "logrotate",
 ];
 
 impl Sim {
+    /// A device with `cores` CPUs and 48 processes.
     fn new(cores: usize) -> Self {
         let mut s = Sim {
             rng: Rng(0x2545F4914F6CDD1D ^ now()),
@@ -85,6 +125,8 @@ impl Sim {
         s
     }
 
+    /// Adds a process named after `NAMES[i % 14]` with a random parent; the
+    /// name decides its context (databases, app tier or root).
     fn spawn(&mut self, i: usize) {
         let pid = self.next_pid;
         self.next_pid += self.rng.range(1, 7) as u32;
@@ -105,10 +147,13 @@ impl Sim {
         });
     }
 
+    /// Monotonic clock in seconds since the pretend boot.
     fn mono(&self) -> u64 {
         self.boot.elapsed().as_secs()
     }
 
+    /// Advances the simulation by one tick: CPU, memory and I/O random
+    /// walks, occasional process exit and spawn, and growing counters.
     fn step(&mut self) {
         let n = self.procs.len();
         for k in 0..n {
@@ -144,6 +189,12 @@ impl Sim {
         self.mem_avail = (self.mem_avail + (self.rng.f() - 0.5) * 40_000.0).clamp(300_000.0, 1_800_000.0);
     }
 
+    /// Synthetic answer to one `Get*` request.
+    ///
+    /// # Returns
+    ///
+    /// Zero or more `(What, packed payload)` pairs, each sent as one
+    /// `monitor::Data` message. Requests the mock does not model return none.
     fn payload(&mut self, req: Req) -> Vec<(What, prost_types::Any)> {
         match req {
             Req::GetSysProcStat => {
@@ -365,18 +416,41 @@ impl Sim {
     }
 }
 
+/// Host time, seconds since the Unix epoch.
 fn now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs()
 }
 
+/// Writes one framed envelope ([`encode_frame`]).
+///
+/// # Errors
+///
+/// Socket write errors.
 fn send(s: &mut TcpStream, env: &Envelope) -> std::io::Result<()> {
     s.write_all(&encode_frame(env).expect("frame"))
 }
 
+/// Wraps a payload in a `monitor::Message` envelope addressed to the
+/// collector (the viewer).
 fn monitor_msg(t: monitor::message::Type, payload: prost_types::Any) -> Envelope {
     to_collector(&monitor::Message { r#type: t as i32, payload: Some(payload) })
 }
 
+/// Serves one client until it disconnects or goes silent.
+///
+/// Expects a `Descriptor` first, answers `CreateSession` with a
+/// `SessionInfo`, ignores `GetStartupData` and `KeepAlive`, and answers every
+/// other request with [`Sim::payload`].
+///
+/// # Arguments
+///
+/// * `s` - accepted connection.
+/// * `lanes` - fast, pace and slow lane intervals in microseconds.
+/// * `keep_alive_us` - silence after which the client is dropped.
+///
+/// # Errors
+///
+/// Socket errors and undecodable frames.
 fn serve(mut s: TcpStream, lanes: [u64; 3], keep_alive_us: u64) -> std::io::Result<()> {
     s.set_read_timeout(Some(Duration::from_millis(100)))?;
     let mut dec = FrameDecoder::new();
@@ -467,6 +541,8 @@ fn serve(mut s: TcpStream, lanes: [u64; 3], keep_alive_us: u64) -> std::io::Resu
     }
 }
 
+/// Parses the options, listens on `0.0.0.0:PORT` and serves each client on
+/// its own thread. Exits with status 2 on a bad option.
 fn main() {
     let mut port = 3357u16;
     let mut ms = [1000u64, 2000, 5000];

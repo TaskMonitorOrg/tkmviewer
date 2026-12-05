@@ -1,25 +1,41 @@
 //! Per-context (namespace group / cgroup) totals with history.
+//!
+//! TaskMonitor groups processes into contexts (for example containers); each row
+//! sums CPU, memory and file descriptors of the context's processes.
+//! Selecting a row lists its processes.
 
 use egui::{RichText, Ui};
 use egui_extras::{Column, TableBuilder};
 
 use super::widgets::{self as w, FILL, Series, View, color, panel_h, sort_header, time_plot};
 
+/// Sortable columns of the context table.
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
 pub enum Col {
+    /// Context name.
     Name,
+    /// Total CPU percent.
     #[default]
     Cpu,
+    /// Total CPU time.
     CpuTime,
+    /// Total resident set size.
     Rss,
+    /// Total proportional set size.
     Pss,
+    /// Total open file descriptors.
     Fds,
+    /// Number of processes.
     Procs,
 }
 
+/// State of the Contexts tab.
 pub struct State {
+    /// Sort column.
     pub sort: Col,
+    /// Sort descending.
     pub desc: bool,
+    /// Context whose processes are listed.
     pub selected: Option<u64>,
 }
 
@@ -29,6 +45,13 @@ impl Default for State {
     }
 }
 
+/// Draws the Contexts tab: CPU and RSS charts of the top five contexts,
+/// the context table and the processes of the selected one.
+///
+/// # Arguments
+/// * `ui` - The central panel.
+/// * `v` - Models and chart windows to draw from.
+/// * `st` - Tab state.
 pub fn show(ui: &mut Ui, v: &View, st: &mut State) {
     let (m, hm, win) = (v.now, v.hist, v.win);
     if m.contexts.is_empty() {

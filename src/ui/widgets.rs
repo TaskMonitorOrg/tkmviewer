@@ -1,5 +1,10 @@
 //! Shared drawing helpers: btop-style boxes and meters, live time plots,
 //! and number formatting.
+//!
+//! # See also
+//! - egui widgets and layout: <https://docs.rs/egui>
+//! - egui_plot (charts): <https://docs.rs/egui_plot>
+//! - egui_extras `TableBuilder` (tables): <https://docs.rs/egui_extras>
 
 use egui::{Color32, CornerRadius, Frame, Margin, RichText, Sense, Stroke, Ui, Vec2};
 use egui_plot::{Corner, GridMark, HoverPosition, Legend, Line, Plot, PlotPoints};
@@ -14,6 +19,8 @@ pub mod color {
 
     use egui::Color32;
 
+    /// Whether the dark palette is active (set each frame by
+    /// `platform::sync_theme`).
     static DARK: AtomicBool = AtomicBool::new(true);
     /// 0xRRGGBB plus 0x1000000 when set.
     static ACCENT: AtomicU32 = AtomicU32::new(0);
@@ -23,23 +30,31 @@ pub mod color {
         [AtomicU32::new(0xececec), AtomicU32::new(0xf6f6f6), AtomicU32::new(0xd0d0d0)],
     ];
 
+    /// `0xRRGGBB` to a color.
     fn rgb(v: u32) -> Color32 {
         Color32::from_rgb((v >> 16) as u8, (v >> 8) as u8, v as u8)
     }
+    /// A color to `0xRRGGBB` (alpha dropped).
     fn pack(c: Color32) -> u32 {
         (c.r() as u32) << 16 | (c.g() as u32) << 8 | c.b() as u32
     }
 
+    /// Selects the dark (`true`) or light palette.
     pub fn set_dark(dark: bool) {
         DARK.store(dark, Ordering::Relaxed);
     }
+    /// Whether the dark palette is active.
     pub fn is_dark() -> bool {
         DARK.load(Ordering::Relaxed)
     }
+    /// Sets the OS accent color; `None` falls back to the system blue.
     pub fn set_accent(c: Option<Color32>) {
         ACCENT.store(c.map(|c| pack(c) | 0x100_0000).unwrap_or(0), Ordering::Relaxed);
     }
-    /// `[window, card, border]` for dark (`0`) and light (`1`).
+    /// Sets the platform surface colors.
+    ///
+    /// # Arguments
+    /// * `dark`, `light` - `[window, card, border]` for each theme.
     pub fn set_surfaces(dark: [Color32; 3], light: [Color32; 3]) {
         for (i, set) in [dark, light].iter().enumerate() {
             for (j, c) in set.iter().enumerate() {
@@ -47,9 +62,11 @@ pub mod color {
             }
         }
     }
+    /// Surface `j` (0 window, 1 card, 2 border) of the active theme.
     fn surface(j: usize) -> Color32 {
         rgb(SURFACES[usize::from(!is_dark())][j].load(Ordering::Relaxed))
     }
+    /// The dark or light variant, by active theme.
     fn pick(dark: u32, light: u32) -> Color32 {
         rgb(if is_dark() { dark } else { light })
     }
@@ -68,18 +85,23 @@ pub mod color {
         let t = if is_dark() { if lum < 110 { 0.45 } else { 0.15 } } else if lum > 150 { 0.4 } else { 0.0 };
         a.lerp_to_gamma(toward, t)
     }
+    /// Primary text (labelColor in AppKit terms).
     pub fn title() -> Color32 {
         pick(0xf2f2f2, 0x1d1d1f)
     }
+    /// Secondary text: captions, units, less important values.
     pub fn dim() -> Color32 {
         pick(0x98989d, 0x6e6e73)
     }
+    /// Window background.
     pub fn bg() -> Color32 {
         surface(0)
     }
+    /// Box (card) background.
     pub fn panel_bg() -> Color32 {
         surface(1)
     }
+    /// Box border.
     pub fn border() -> Color32 {
         surface(2)
     }
@@ -87,41 +109,57 @@ pub mod color {
     pub fn track() -> Color32 {
         pick(0x3a3a3c, 0xdcdce0)
     }
+    /// System green (Apple HIG system colors, adjusted per theme).
+    ///
+    /// The color functions below follow Apple's system palette:
+    /// <https://developer.apple.com/design/human-interface-guidelines/color>
     pub fn green() -> Color32 {
         pick(0x32d74b, 0x248a3d)
     }
+    /// System yellow (dark brown-orange in light mode, readable as text).
     pub fn yellow() -> Color32 {
         pick(0xffd60a, 0xa05a00)
     }
+    /// System red.
     pub fn red() -> Color32 {
         pick(0xff453a, 0xd70015)
     }
+    /// System blue.
     pub fn blue() -> Color32 {
         pick(0x0a84ff, 0x0040dd)
     }
+    /// System purple.
     pub fn purple() -> Color32 {
         pick(0xbf5af2, 0x8944ab)
     }
+    /// System orange.
     pub fn orange() -> Color32 {
         pick(0xff9f0a, 0xc93400)
     }
+    /// System cyan.
     pub fn cyan() -> Color32 {
         pick(0x64d2ff, 0x0071a4)
     }
+    /// System pink.
     pub fn pink() -> Color32 {
         pick(0xff375f, 0xd30f45)
     }
     /// Distinct colors for chart series.
+    ///
+    /// # Arguments
+    /// * `i` - Series index; colors repeat after 8.
     pub fn series(i: usize) -> Color32 {
         [cyan, green, orange, purple, pink, yellow, blue, red][i % 8]()
-    }
-    /// Text drawn on a colored badge (LIVE / SAVED).
-    pub fn on_badge() -> Color32 {
-        Color32::BLACK
     }
 }
 
 /// Green to yellow to red for a 0..=100 load value.
+///
+/// # Arguments
+/// * `pct` - Load in percent; clamped to 0..=100.
+///
+/// # Returns
+/// System green at 0, yellow at 50, red at 100, interpolated between.
 pub fn load_color(pct: f64) -> Color32 {
     let p = (pct / 100.0).clamp(0.0, 1.0) as f32;
     // System green/yellow/red: saturated fills read well on light and dark.
@@ -131,7 +169,15 @@ pub fn load_color(pct: f64) -> Color32 {
     Color32::from_rgb(l(a.r(), b.r()), l(a.g(), b.g()), l(a.b(), b.b()))
 }
 
-/// A titled box, like btop's panels.
+/// A titled box, like btop's panels, as tall as its content.
+///
+/// # Arguments
+/// * `ui` - Where to add the box; it takes the full width.
+/// * `title` - Heading in the accent color.
+/// * `add` - Adds the content.
+///
+/// # Returns
+/// What `add` returns.
 pub fn panel<R>(ui: &mut Ui, title: &str, add: impl FnOnce(&mut Ui) -> R) -> R {
     Frame::new()
         .fill(color::panel_bg())
@@ -147,17 +193,31 @@ pub fn panel<R>(ui: &mut Ui, title: &str, add: impl FnOnce(&mut Ui) -> R) -> R {
         .inner
 }
 
-/// `load_color` darkened enough to read as text on a light background.
+/// [`load_color`] darkened enough to read as text on a light background.
+///
+/// # Arguments
+/// * `pct` - Load in percent.
 pub fn load_text_color(pct: f64) -> Color32 {
     let c = load_color(pct);
     if color::is_dark() { c } else { c.lerp_to_gamma(Color32::BLACK, 0.4) }
 }
 
-/// Height for `time_plot` that fills the rest of the enclosing box.
+/// Height for [`time_plot`] that fills the rest of the enclosing box.
 pub const FILL: f32 = 0.0;
 
-/// A titled box of exactly `height` points, so boxes side by side in a row
-/// line up. Charts inside can take the rest with `time_plot(.., FILL, ..)`.
+/// A titled box of exactly `height` points.
+///
+/// Boxes side by side in a row get the same height and line up. Charts
+/// inside can take the rest with `time_plot(.., FILL, ..)`.
+///
+/// # Arguments
+/// * `ui` - Where to add the box; it takes the full width.
+/// * `title` - Heading in the accent color.
+/// * `height` - Outer height in points, frame included.
+/// * `add` - Adds the content; it is clipped to the box.
+///
+/// # Returns
+/// What `add` returns.
 pub fn panel_h<R>(ui: &mut Ui, title: &str, height: f32, add: impl FnOnce(&mut Ui) -> R) -> R {
     Frame::new()
         .fill(color::panel_bg())
@@ -180,12 +240,24 @@ pub fn panel_h<R>(ui: &mut Ui, title: &str, height: f32, add: impl FnOnce(&mut U
 /// Which kind of session the views show.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
+    /// Streaming from a connected device.
     Live,
+    /// Replaying a session from the database.
     Saved,
 }
 
-/// Session mode icon for the session strip: a broadcast mark for a live
-/// device, a database cylinder for a recorded session. Hover names it.
+/// Session mode icon for the session strip.
+///
+/// A green broadcast mark for a live device, an amber database cylinder for
+/// a recorded session; both are drawn with the painter, so no icon font is
+/// needed. Hovering shows what the icon means.
+///
+/// # Arguments
+/// * `ui` - Where to add the icon (sized to the body text).
+/// * `mode` - Which icon to draw.
+///
+/// # Returns
+/// The icon's response, with the hover text attached.
 pub fn mode_icon(ui: &mut Ui, mode: Mode) -> egui::Response {
     let h = ui.text_style_height(&egui::TextStyle::Body).max(16.0) + 2.0;
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(h * 1.25, h), Sense::hover());
@@ -234,9 +306,19 @@ pub fn mode_icon(ui: &mut Ui, mode: Mode) -> egui::Response {
     })
 }
 
-/// `path` as a label that fits in `max_w`: the whole path when it fits,
-/// else ".../" plus as many trailing components as fit (at least the file
-/// name). The full path shows on hover.
+/// A file path as a monospace label that fits a width.
+///
+/// Shows the whole path when it fits, else `.../` plus as many trailing
+/// components as fit (at least the file name). The full path shows on
+/// hover.
+///
+/// # Arguments
+/// * `ui` - Where to add the label.
+/// * `path` - The path to show.
+/// * `max_w` - Width available, in points.
+///
+/// # Returns
+/// The label's response.
 pub fn path_label(ui: &mut Ui, path: &std::path::Path, max_w: f32) -> egui::Response {
     let full = path.display().to_string();
     let font = egui::TextStyle::Monospace.resolve(ui.style());
@@ -258,14 +340,22 @@ pub fn path_label(ui: &mut Ui, path: &std::path::Path, max_w: f32) -> egui::Resp
 }
 
 /// Width of a button with this text, for laying out a row before adding it.
+///
+/// # Arguments
+/// * `ui` - For the style (font and padding).
+/// * `text` - Button caption.
+///
+/// # Returns
+/// Width in points, padding included.
 pub fn button_width(ui: &Ui, text: &str) -> f32 {
     let font = egui::TextStyle::Button.resolve(ui.style());
     ui.painter().layout_no_wrap(text.to_owned(), font, Color32::WHITE).size().x + 2.0 * ui.spacing().button_padding.x
 }
 
 /// Table whose first column takes the spare width while the other columns
-/// keep the width of their content (see `stretch_table_at`). `max_h` makes the rows scroll inside
-/// that height; without it the table is as tall as its rows.
+/// keep the width of their content.
+///
+/// Same as [`stretch_table_at`] with `stretch` 0.
 pub fn stretch_table(
     ui: &mut Ui,
     id: &str,
@@ -281,7 +371,22 @@ pub fn stretch_table(
 /// Table cell padding: 14 pt between columns (egui's default is 8).
 pub const TABLE_CELL_MARGIN: Margin = Margin::symmetric(7, 2);
 
-/// Like `stretch_table`, with column `stretch` taking the spare width.
+/// Striped table where one column takes the spare width and the others
+/// fit their content.
+///
+/// Built on `egui_extras::TableBuilder` with auto-sized columns around one
+/// `Column::remainder()`; rows are 20 pt.
+///
+/// # Arguments
+/// * `ui` - Where to add the table.
+/// * `id` - Id salt, unique among tables in the same parent.
+/// * `stretch` - Index of the column that takes the spare width.
+/// * `headers` - Header labels; empty for a table without a header row.
+/// * `cols` - Number of columns.
+/// * `rows` - Number of body rows.
+/// * `max_h` - `Some(h)`: rows scroll inside `h` points; `None`: the table
+///   is as tall as its rows.
+/// * `cell` - Fills one cell, called as `cell(ui, row, column)`.
 #[allow(clippy::too_many_arguments)]
 pub fn stretch_table_at(
     ui: &mut Ui,
@@ -329,6 +434,12 @@ pub fn stretch_table_at(
 }
 
 /// Horizontal meter with a label on the left and value text on the right.
+///
+/// # Arguments
+/// * `ui` - Where to add the row.
+/// * `label` - Short name (monospace, truncated at 64 pt).
+/// * `pct` - Fill level in percent; also picks the color ([`load_color`]).
+/// * `value` - Text shown right of the bar.
 pub fn meter(ui: &mut Ui, label: &str, pct: f64, value: &str) {
     const LABEL_W: f32 = 64.0;
     const VALUE_W: f32 = 190.0;
@@ -341,6 +452,11 @@ pub fn meter(ui: &mut Ui, label: &str, pct: f64, value: &str) {
 }
 
 /// Bare meter bar of the given size.
+///
+/// # Arguments
+/// * `ui` - Where to add the bar.
+/// * `w`, `h` - Size in points.
+/// * `pct` - Fill level in percent, colored by [`load_color`].
 pub fn bar(ui: &mut Ui, w: f32, h: f32, pct: f64) {
     let (rect, _) = ui.allocate_exact_size(Vec2::new(w, h), Sense::hover());
     let p = ui.painter();
@@ -358,37 +474,65 @@ pub fn bar(ui: &mut Ui, w: f32, h: f32, pct: f64) {
 /// series behind the charts. `win` is the chart window from the interval
 /// selector; `fast` is the short window of the CPU and memory charts.
 pub struct View<'a> {
+    /// Values for tables and meters.
     pub now: &'a crate::model::Model,
+    /// Series for charts.
     pub hist: &'a crate::model::Model,
+    /// Chart window chosen in the top bar.
     pub win: PlotWindow,
+    /// Short window of the live CPU and memory charts.
     pub fast: PlotWindow,
 }
 
-/// Time window shown by live plots.
+/// Time range a chart shows, on one clock.
 #[derive(Clone, Copy)]
 pub struct PlotWindow {
+    /// Clock of the x axis.
     pub src: TimeSource,
+    /// Left edge, seconds on `src`.
     pub from: f64,
+    /// Right edge, seconds on `src`.
     pub to: f64,
 }
 
+/// One line of a [`time_plot`].
 pub struct Series<'a> {
+    /// Legend name.
     pub name: &'a str,
+    /// Line color.
     pub color: Color32,
+    /// `[x, y]` points, x in seconds of the window's clock.
     pub pts: Vec<[f64; 2]>,
+    /// Fill the area under the line.
     pub fill: bool,
 }
 
 impl<'a> Series<'a> {
+    /// A plain line.
+    ///
+    /// # Arguments
+    /// * `name` - Legend name.
+    /// * `color` - Line color.
+    /// * `pts` - Points, usually from [`crate::model::Series::points_in`].
     pub fn new(name: &'a str, color: Color32, pts: Vec<[f64; 2]>) -> Self {
         Self { name, color, pts, fill: false }
     }
+    /// The same line with the area under it filled.
     pub fn filled(mut self) -> Self {
         self.fill = true;
         self
     }
 }
 
+/// Formats a time-axis value.
+///
+/// # Arguments
+/// * `src` - Clock the value is on.
+/// * `secs` - Seconds on that clock.
+///
+/// # Returns
+/// For [`TimeSource::Monotonic`] the raw integer seconds (as stored in the
+/// database); for the wall clocks the local time as `HH:MM:SS`.
 pub fn fmt_axis_time(src: TimeSource, secs: f64) -> String {
     match src {
         // The device's raw CLOCK_MONOTONIC seconds, as stored in the samples.
@@ -399,7 +543,21 @@ pub fn fmt_axis_time(src: TimeSource, secs: f64) -> String {
     }
 }
 
-/// Live line chart over the current window. `y_max` pins the top (e.g. 100 %).
+/// Line chart over a time window.
+///
+/// Dragging and zooming are off: the window comes from the top bar (live)
+/// or the timeline (saved). The value axis starts half a label below zero
+/// so its labels don't collide with the time labels.
+///
+/// # Arguments
+/// * `ui` - Where to add the chart.
+/// * `id` - Plot id, unique in the window.
+/// * `height` - Height in points, or [`FILL`] for the rest of the box.
+/// * `win` - Time window and clock.
+/// * `y_max` - Fixed top of the value axis (e.g. `Some(100.0)` for
+///   percentages); `None` rounds the largest value up ([`nice_ceil`]).
+/// * `unit` - Unit for value labels (see [`fmt_axis_value`]).
+/// * `series` - The lines, drawn in order, named in the legend.
 pub fn time_plot(ui: &mut Ui, id: &str, height: f32, win: PlotWindow, y_max: Option<f64>, unit: &'static str, series: Vec<Series<'_>>) {
     let src = win.src;
     let auto_max = series
@@ -448,6 +606,7 @@ pub fn time_plot(ui: &mut Ui, id: &str, height: f32, win: PlotWindow, y_max: Opt
         });
 }
 
+/// Rounds up to 1, 2, 2.5 or 5 times a power of ten, for axis tops.
 fn nice_ceil(v: f64) -> f64 {
     let exp = v.log10().floor();
     let base = 10f64.powf(exp);
@@ -459,6 +618,12 @@ fn nice_ceil(v: f64) -> f64 {
     10.0 * base
 }
 
+/// Formats a value-axis label.
+///
+/// # Arguments
+/// * `v` - The value.
+/// * `unit` - `"%"`, `"MiB"` (scaled to GiB/TiB), `""` (bare count) or any
+///   other suffix appended after [`fmt_count`].
 pub fn fmt_axis_value(v: f64, unit: &str) -> String {
     match unit {
         "%" => format!("{v:.0}%"),
@@ -468,6 +633,7 @@ pub fn fmt_axis_value(v: f64, unit: &str) -> String {
     }
 }
 
+/// Compact count: `12`, `3.5`, `12.3k`, `4.0M`, `1.2G`.
 pub fn fmt_count(v: f64) -> String {
     let a = v.abs();
     if a >= 1e9 {
@@ -483,6 +649,7 @@ pub fn fmt_count(v: f64) -> String {
     }
 }
 
+/// Memory size given in MiB, scaled to GiB or TiB when large.
 pub fn fmt_mib(mib: f64) -> String {
     if mib >= 1024.0 * 1024.0 {
         format!("{:.1} TiB", mib / 1024.0 / 1024.0)
@@ -495,7 +662,7 @@ pub fn fmt_mib(mib: f64) -> String {
     }
 }
 
-/// kB as reported by /proc/meminfo and smaps.
+/// Memory size in KiB (as /proc/meminfo and smaps report it), scaled.
 pub fn fmt_kb(kb: u64) -> String {
     if kb < 1024 {
         format!("{kb} KiB")
@@ -504,10 +671,12 @@ pub fn fmt_kb(kb: u64) -> String {
     }
 }
 
+/// Size in bytes, scaled like [`fmt_kb`].
 pub fn fmt_bytes(b: u64) -> String {
     fmt_kb(b / 1024)
 }
 
+/// Duration in seconds as `HH:MM:SS`, or `Nd HH:MM:SS` past a day.
 pub fn fmt_uptime(s: u64) -> String {
     let (d, h, m, s) = (s / 86400, (s / 3600) % 24, (s / 60) % 60, s % 60);
     if d > 0 {
@@ -517,6 +686,7 @@ pub fn fmt_uptime(s: u64) -> String {
     }
 }
 
+/// Seconds since the epoch as local `YYYY-mm-dd HH:MM:SS`; `0` shows "—".
 pub fn fmt_epoch(s: u64) -> String {
     if s == 0 {
         return "—".into();
@@ -526,6 +696,7 @@ pub fn fmt_epoch(s: u64) -> String {
         .unwrap_or_else(|| s.to_string())
 }
 
+/// Polling interval as `N s`, or `N ms` when not whole seconds.
 pub fn fmt_interval(d: std::time::Duration) -> String {
     let ms = d.as_millis();
     if ms.is_multiple_of(1000) {
@@ -535,13 +706,26 @@ pub fn fmt_interval(d: std::time::Duration) -> String {
     }
 }
 
-/// Clock ticks (USER_HZ = 100) as h:mm:ss.cc
+/// CPU time in clock ticks (USER_HZ = 100) as `HH:MM:SS.cc`.
+///
+/// # See also
+/// sysconf(3) `_SC_CLK_TCK`: <https://man7.org/linux/man-pages/man3/sysconf.3.html>
 pub fn fmt_ticks(t: u64) -> String {
     let secs = t / 100;
     format!("{}.{:02}", fmt_uptime(secs), t % 100)
 }
 
-/// Clickable column header that toggles sort.
+/// Clickable column header that sorts by its column.
+///
+/// Clicking the current sort column flips the direction; clicking another
+/// column sorts by it, descending. The current column shows `v` or `^`.
+///
+/// # Arguments
+/// * `ui` - Where to add the header.
+/// * `label` - Column name.
+/// * `col` - This header's column.
+/// * `sort` - Current sort column, updated on click.
+/// * `desc` - Current direction, updated on click.
 pub fn sort_header<T: PartialEq + Copy>(ui: &mut Ui, label: &str, col: T, sort: &mut T, desc: &mut bool) {
     let arrow = if *sort == col { if *desc { " v" } else { " ^" } } else { "" };
     let resp = ui.add(egui::Button::new(RichText::new(format!("{label}{arrow}")).strong()).frame(false));

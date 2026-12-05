@@ -1,10 +1,20 @@
 //! Per-disk I/O rates and wireless link quality.
+//!
+//! # See also
+//! - /proc/diskstats: <https://docs.kernel.org/admin-guide/iostats.html>
+//! - /proc/net/wireless: Linux Wireless Extensions (`iwconfig`)
 
 use egui::{RichText, Ui};
 
 use super::widgets::{self as w, FILL, Series, View, color, panel, panel_h, time_plot};
 use crate::model::{DiskState, Series as Hist};
 
+/// Draws the Disks & Net tab: charts of the six busiest disks, the block
+/// device table and the wireless interfaces.
+///
+/// # Arguments
+/// * `ui` - The central panel.
+/// * `v` - Models and chart windows to draw from.
 pub fn show(ui: &mut Ui, v: &View) {
     let (m, hm, win) = (v.now, v.hist, v.win);
     let none = Hist::default();

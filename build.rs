@@ -1,6 +1,19 @@
-// Generates Rust types from the TaskMonitor protobuf schemas vendored from
-// LibTaskMonitor v1.1.3 (proto/*.proto). Requires `protoc` on PATH or $PROTOC.
+//! Build script.
+//!
+//! Generates Rust types from the TaskMonitor protobuf schemas vendored from
+//! LibTaskMonitor v1.1.3 (`proto/*.proto`) with prost-build; they land in
+//! `$OUT_DIR` and are included by `src/proto.rs`. Requires `protoc` on `PATH`
+//! or in `$PROTOC`. On Windows it also embeds `assets/icon/tkmviewer.ico`
+//! in the executable with winresource.
+//!
+//! See also: <https://docs.rs/prost-build>, <https://docs.rs/winresource>.
 
+/// Compiles the `.proto` files and, for Windows targets, the icon resource.
+///
+/// # Panics
+///
+/// When `protoc` is missing or a schema does not compile, and when the
+/// Windows resource cannot be compiled.
 fn main() {
     let protos = [
         "proto/Envelope.proto",

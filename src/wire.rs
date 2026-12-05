@@ -4,6 +4,17 @@
 //! `N + 8` bytes long: the writer reserves 8 bytes for the header but only
 //! writes the varint into it, so the body follows the varint directly and the
 //! tail is padding. Readers must skip to `N + 8` and never parse the padding.
+//!
+//! Every message travels inside an [`Envelope`] whose `mesg` is a
+//! `google.protobuf.Any`; [`pack`] and [`unpack`] convert between typed
+//! messages and `Any`.
+//!
+//! # See also
+//! - LibTaskMonitor `EnvelopeWriter` / `EnvelopeReader`:
+//!   <https://gitlab.com/taskmonitor/libtaskmonitor>
+//! - Protobuf varint encoding:
+//!   <https://protobuf.dev/programming-guides/encoding/#varints>
+//! - `Any` type URLs: <https://protobuf.dev/programming-guides/proto3/#any>
 
 use prost::Message;
 use prost_types::Any;
@@ -15,14 +26,25 @@ pub const HEADER_RESERVED: usize = 8;
 /// LibTaskMonitor's `GAsyncBufferSize`; larger envelopes are refused.
 pub const MAX_ENVELOPE: usize = 524_288;
 
+/// Type URL prefix [`pack`] writes, as the C++ `Any::PackFrom` does.
 const TYPE_URL_PREFIX: &str = "type.googleapis.com/";
 
+/// Errors from framing and from packing or unpacking messages.
 #[derive(Debug)]
 pub enum WireError {
+    /// The envelope is larger than [`MAX_ENVELOPE`] bytes (size given).
     TooLarge(usize),
+    /// The frame length varint is longer than 5 bytes.
     BadVarint,
+    /// The bytes don't decode as the expected protobuf message.
     Decode(prost::DecodeError),
-    UnexpectedType { expected: &'static str, got: String },
+    /// An `Any` holds a different message type than requested.
+    UnexpectedType {
+        /// Fully-qualified name that was asked for.
+        expected: &'static str,
+        /// Type URL found in the `Any`.
+        got: String,
+    },
 }
 
 impl std::fmt::Display for WireError {
@@ -47,10 +69,16 @@ impl From<prost::DecodeError> for WireError {
 }
 
 /// Fully-qualified protobuf name for each message we pack or unpack.
+///
+/// prost doesn't generate these names, so [`pack`] and [`unpack`] get them
+/// from this trait; the `type_names!` macro below implements it for every
+/// message the viewer or the mock device exchanges.
 pub trait TypeName {
+    /// Name as in the .proto file, e.g. `"tkm.msg.monitor.Data"`.
     const NAME: &'static str;
 }
 
+/// Implements [`TypeName`] for a list of `type => "proto.name"` pairs.
 macro_rules! type_names {
     ($($t:ty => $n:literal),* $(,)?) => { $(impl TypeName for $t { const NAME: &'static str = $n; })* };
 }
@@ -76,6 +104,13 @@ type_names! {
     monitor::SysProcVmStat => "tkm.msg.monitor.SysProcVMStat",
 }
 
+/// Packs a message into an `Any`.
+///
+/// # Arguments
+/// * `m` - The message to encode.
+///
+/// # Returns
+/// An `Any` with type URL `type.googleapis.com/<NAME>` and the encoded bytes.
 pub fn pack<M: Message + TypeName>(m: &M) -> Any {
     Any {
         type_url: format!("{TYPE_URL_PREFIX}{}", M::NAME),
@@ -83,6 +118,20 @@ pub fn pack<M: Message + TypeName>(m: &M) -> Any {
     }
 }
 
+/// Unpacks an `Any` into the message type `M`.
+///
+/// Only the part of the type URL after the last `/` is compared, so any
+/// prefix is accepted.
+///
+/// # Arguments
+/// * `any` - The packed message.
+///
+/// # Returns
+/// The decoded message.
+///
+/// # Errors
+/// [`WireError::UnexpectedType`] when the `Any` holds another type,
+/// [`WireError::Decode`] when the bytes don't decode.
 pub fn unpack<M: Message + TypeName + Default>(any: &Any) -> Result<M, WireError> {
     // Accept any prefix, match on the fully-qualified name after the last '/'.
     let name = any.type_url.rsplit('/').next().unwrap_or("");
@@ -96,6 +145,12 @@ pub fn unpack<M: Message + TypeName + Default>(any: &Any) -> Result<M, WireError
 }
 
 /// Envelope from this viewer (a Collector) to the device (Monitor).
+///
+/// # Arguments
+/// * `m` - Message to send, usually a `collector::Request`.
+///
+/// # Returns
+/// The envelope with origin `Collector`, target `Monitor` and `m` packed.
 pub fn to_monitor<M: Message + TypeName>(m: &M) -> Envelope {
     Envelope {
         origin: Recipient::Collector as i32,
@@ -105,6 +160,12 @@ pub fn to_monitor<M: Message + TypeName>(m: &M) -> Envelope {
 }
 
 /// Envelope from a device (Monitor) to a collector; used by the mock device.
+///
+/// # Arguments
+/// * `m` - Message to send, usually a `monitor::Message`.
+///
+/// # Returns
+/// The envelope with origin `Monitor`, target `Collector` and `m` packed.
 pub fn to_collector<M: Message + TypeName>(m: &M) -> Envelope {
     Envelope {
         origin: Recipient::Monitor as i32,
@@ -113,7 +174,16 @@ pub fn to_collector<M: Message + TypeName>(m: &M) -> Envelope {
     }
 }
 
-/// Encode one envelope as a complete `N + 8` byte frame.
+/// Encodes one envelope as a complete `N + 8` byte frame.
+///
+/// # Arguments
+/// * `env` - The envelope to send.
+///
+/// # Returns
+/// The frame: varint length, envelope bytes, zero padding up to `N + 8`.
+///
+/// # Errors
+/// [`WireError::TooLarge`] when the envelope exceeds [`MAX_ENVELOPE`].
 pub fn encode_frame(env: &Envelope) -> Result<Vec<u8>, WireError> {
     let n = env.encoded_len();
     if n > MAX_ENVELOPE || n > u32::MAX as usize {
@@ -127,16 +197,26 @@ pub fn encode_frame(env: &Envelope) -> Result<Vec<u8>, WireError> {
 }
 
 /// Incremental frame decoder for a TCP byte stream.
+///
+/// Feed received bytes with [`push`](Self::push), then call
+/// [`next_envelope`](Self::next_envelope) until it returns `Ok(None)`.
 #[derive(Default)]
 pub struct FrameDecoder {
+    /// Received bytes not yet consumed by a complete frame.
     buf: Vec<u8>,
 }
 
 impl FrameDecoder {
+    /// Creates an empty decoder.
     pub fn new() -> Self {
         Self::default()
     }
 
+    /// Appends bytes read from the socket.
+    ///
+    /// # Arguments
+    /// * `data` - Bytes in stream order; frames may be split or coalesced
+    ///   in any way.
     pub fn push(&mut self, data: &[u8]) {
         self.buf.extend_from_slice(data);
     }
@@ -146,7 +226,15 @@ impl FrameDecoder {
         self.buf.len()
     }
 
-    /// Return the next complete envelope, `Ok(None)` if more bytes are needed.
+    /// Takes the next complete envelope from the buffer.
+    ///
+    /// # Returns
+    /// `Ok(Some(envelope))`, or `Ok(None)` if more bytes are needed.
+    ///
+    /// # Errors
+    /// [`WireError::BadVarint`] or [`WireError::TooLarge`] for a bad header,
+    /// [`WireError::Decode`] for a bad body. The stream can't be resynced
+    /// after an error, so the caller should drop the connection.
     pub fn next_envelope(&mut self) -> Result<Option<Envelope>, WireError> {
         let Some((n, varint_len)) = read_varint32(&self.buf)? else {
             return Ok(None);
@@ -164,7 +252,17 @@ impl FrameDecoder {
     }
 }
 
-/// Parse a varint32 at the start of `b`: `(value, bytes used)`, or None if incomplete.
+/// Parses a protobuf varint32 at the start of `b`.
+///
+/// # Arguments
+/// * `b` - Buffered stream bytes.
+///
+/// # Returns
+/// `Ok(Some((value, bytes_used)))`, or `Ok(None)` if `b` ends inside the
+/// varint.
+///
+/// # Errors
+/// [`WireError::BadVarint`] if no terminating byte appears in 5 bytes.
 fn read_varint32(b: &[u8]) -> Result<Option<(usize, usize)>, WireError> {
     let mut value: u64 = 0;
     for (i, byte) in b.iter().enumerate().take(5) {

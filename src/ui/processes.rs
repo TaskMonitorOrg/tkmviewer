@@ -1,4 +1,12 @@
 //! htop-style process table with filter, sort, tree view and a detail pane.
+//!
+//! The detail pane of the selected process shows its CPU and memory history
+//! and, when the device sends ProcAcct, its taskstats accounting (delays,
+//! context switches, I/O).
+//!
+//! # See also
+//! - taskstats: <https://docs.kernel.org/accounting/taskstats.html>
+//! - Delay accounting: <https://docs.kernel.org/accounting/delay-accounting.html>
 
 use std::collections::{HashMap, HashSet};
 
@@ -9,25 +17,41 @@ use super::widgets::{self as w, PlotWindow, Series, View, color, panel, sort_hea
 use crate::model::Model;
 use crate::proto::monitor::ProcInfoEntry;
 
+/// Sortable columns of the process table.
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
 pub enum Col {
+    /// Process id.
     Pid,
+    /// Parent process id.
     Ppid,
+    /// Command name (case-insensitive).
     Name,
+    /// Context (cgroup/container) name.
     Context,
+    /// CPU percent.
     #[default]
     Cpu,
+    /// Accumulated CPU time.
     CpuTime,
+    /// Resident set size.
     Rss,
+    /// Proportional set size.
     Pss,
+    /// Open file descriptors.
     Fds,
 }
 
+/// State of the Processes tab.
 pub struct State {
+    /// Filter text (name, context or PID).
     pub filter: String,
+    /// Sort column.
     pub sort: Col,
+    /// Sort descending.
     pub desc: bool,
+    /// Show the parent/child tree instead of a flat list.
     pub tree: bool,
+    /// PID shown in the detail pane.
     pub selected: Option<u32>,
 }
 
@@ -37,6 +61,7 @@ impl Default for State {
     }
 }
 
+/// Orders two processes by a column, then by PID so the order is stable.
 fn cmp(a: &ProcInfoEntry, b: &ProcInfoEntry, col: Col) -> std::cmp::Ordering {
     match col {
         Col::Pid => a.pid.cmp(&b.pid),
@@ -52,7 +77,13 @@ fn cmp(a: &ProcInfoEntry, b: &ProcInfoEntry, col: Col) -> std::cmp::Ordering {
     .then(a.pid.cmp(&b.pid))
 }
 
-/// Rows to draw: (entry, tree depth).
+/// The rows to draw, filtered and sorted.
+///
+/// In tree mode children follow their parent (sorted among siblings), and
+/// a filter match keeps its ancestors so the path to it stays visible.
+///
+/// # Returns
+/// `(entry, tree depth)` pairs; depth is 0 in flat mode.
 fn rows<'a>(m: &'a Model, st: &State) -> Vec<(&'a ProcInfoEntry, usize)> {
     let f = st.filter.to_lowercase();
     let matches = |p: &ProcInfoEntry| {
@@ -114,6 +145,13 @@ fn rows<'a>(m: &'a Model, st: &State) -> Vec<(&'a ProcInfoEntry, usize)> {
     out
 }
 
+/// Draws the Processes tab: filter bar, table and the detail pane of the
+/// selected process.
+///
+/// # Arguments
+/// * `ui` - The central panel.
+/// * `v` - Models and chart windows to draw from.
+/// * `st` - Tab state.
 pub fn show(ui: &mut Ui, v: &View, st: &mut State) {
     let (m, hm, win) = (v.now, v.hist, v.win);
     ui.horizontal(|ui| {
@@ -154,6 +192,7 @@ pub fn show(ui: &mut Ui, v: &View, st: &mut State) {
     }
 }
 
+/// The process table; clicking a row selects (or deselects) it.
 fn table(ui: &mut Ui, list: &[(&ProcInfoEntry, usize)], st: &mut State) {
     let row_h = 20.0;
     TableBuilder::new(ui)
@@ -225,6 +264,14 @@ fn table(ui: &mut Ui, list: &[(&ProcInfoEntry, usize)], st: &mut State) {
         });
 }
 
+/// Detail pane of one process: CPU and memory charts and accounting.
+///
+/// # Arguments
+/// * `m` - Model for the values (latest or at the cursor).
+/// * `hm` - Model for the charts.
+/// * `win` - Chart window.
+/// * `pid` - Process to show.
+/// * `st` - Tab state (the close button clears the selection).
 fn detail(ui: &mut Ui, m: &Model, hm: &Model, win: PlotWindow, pid: u32, st: &mut State) {
     let info = m.procs.iter().find(|p| p.pid == pid);
     ui.horizontal(|ui| {
@@ -308,6 +355,7 @@ fn detail(ui: &mut Ui, m: &Model, hm: &Model, win: PlotWindow, pid: u32, st: &mu
     });
 }
 
+/// One key/value row of a two-column `egui::Grid` (dim key, monospace value).
 pub fn kv(ui: &mut Ui, k: &str, v: String) {
     ui.label(RichText::new(k).color(color::dim()));
     ui.label(RichText::new(v).monospace());

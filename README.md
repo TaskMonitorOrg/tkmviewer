@@ -131,6 +131,56 @@ cargo run --example headless_record -- 127.0.0.1:3357 10 out.db
 Network and SQLite run on background threads; the UI drains a channel and is
 repainted when a sample lands.
 
+## Internal API documentation
+
+Every module, type, constant and function, private ones included, carries
+rustdoc comments. Build the HTML reference with:
+
+```bash
+cargo doc --document-private-items --no-deps --open
+```
+
+The pages land in `target/doc/tkmviewer/index.html`; `--open` opens them in
+the browser. Drop `--no-deps` to also document egui, prost, rusqlite and the
+other dependencies, cross-linked from our pages (slower). The search box at
+the top of the pages finds any item by name.
+
+To build them as CI would, failing on broken links or other doc warnings:
+
+```bash
+RUSTDOCFLAGS="-D warnings" cargo doc --document-private-items --no-deps
+```
+
+The examples in the comments run as tests with `cargo test --doc`.
+
+### Conventions
+
+The comments follow the Doxygen layout in rustdoc's own syntax (Markdown):
+
+| Doxygen | rustdoc |
+| --- | --- |
+| `@file` / `@brief` on a file | `//!` module comment at the top of the file; the first line is the summary |
+| `@brief` + details on an item | `///` comment; first line summary, then paragraphs |
+| `@param` | `# Arguments` list: `` * `name` - meaning `` |
+| `@return` | `# Returns` |
+| `@throws` / error codes | `# Errors` (what a `Result::Err` means) |
+| `@pre`, `@warning` | `# Panics` (when the function panics) |
+| `@code` / `@endcode` | `# Examples` with a fenced block, compiled and run as a doctest |
+| `@see`, `@ref` | `# See also`, with intra-doc links such as ``[`store::load_session`]`` and URLs to specs (proc(5), PSI, protobuf, platform guidelines) |
+
+Sections appear only where they add something: a one-line getter keeps a
+one-line comment.
+
+`src/lib.rs` turns on `missing_docs` and `clippy::missing_docs_in_private_items`,
+so `cargo clippy` warns about any new item without a comment. The generated
+protobuf module (`proto`) is exempt, since its `.proto` sources carry no
+comments.
+
+Doxygen itself is not used because it has no Rust parser; rustdoc reads the
+same comments, resolves links between items, checks them, and runs the
+examples. The binary's own docs (`src/main.rs`) are not in the HTML because
+it shares the crate name with the library; read them in the source.
+
 ## Status and limits
 
 - Tested against `mock_device` and against a small server built on the real

@@ -5,6 +5,19 @@
 //! - [`Recorder`] runs on its own thread, records one session per live
 //!   connection and batches inserts in a transaction about once a second.
 //! - [`list_sessions`] / [`load_session`] read any TkmReader database back.
+//!
+//! # Schema
+//! `tkmDevices` and `tkmSessions` describe who was recorded and when; one
+//! table per data source (`tkmSysProcStat`, `tkmProcInfo`, ...) holds the
+//! samples. Every data row has the three clock columns (`SystemTime`,
+//! `MonotonicTime`, `ReceiveTime`), the data columns listed in [`cols`] and
+//! the owning `SessionId`. List payloads (process list, per-core CPU, disks,
+//! ...) are stored one row per list entry with the same timestamps.
+//!
+//! # See also
+//! - TkmReader (C++ reference implementation of this schema), part of the
+//!   TaskMonitor project: <https://gitlab.com/taskmonitor>
+//! - rusqlite: <https://docs.rs/rusqlite>
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -39,20 +52,28 @@ CREATE TABLE IF NOT EXISTS tkmSysProcBuddyInfo (Id INTEGER PRIMARY KEY, SystemTi
 CREATE TABLE IF NOT EXISTS tkmSysProcWireless (Id INTEGER PRIMARY KEY, SystemTime INTEGER NOT NULL, MonotonicTime INTEGER NOT NULL, ReceiveTime INTEGER NOT NULL, Name TEXT NOT NULL, Status TEXT NOT NULL, QualityLink INTEGER NOT NULL, QualityLevel INTEGER NOT NULL, QualityNoise INTEGER NOT NULL, DiscardedNWId INTEGER NOT NULL, DiscardedCrypt INTEGER NOT NULL, DiscardedFrag INTEGER NOT NULL, DiscardedRetry INTEGER NOT NULL, DiscardedMisc INTEGER NOT NULL, MissedBeacon INTEGER NOT NULL, SessionId INTEGER NOT NULL, CONSTRAINT KFSession FOREIGN KEY(SessionId) REFERENCES tkmSessions(Id) ON DELETE CASCADE);";
 
 /// Data columns of each table, between the three time columns and SessionId.
+///
+/// The order matches the `CREATE TABLE` statements in [`CREATE_TABLES`] and
+/// the value order produced by [`rows_of`].
 pub mod cols {
+    /// `tkmProcEvent` columns.
     pub const PROC_EVENT: &[&str] = &["ForkCount", "ExecCount", "ExitCount", "UIdCount", "GIdCount"];
+    /// `tkmSysProcStat` columns.
     pub const SYS_PROC_STAT: &[&str] =
         &["CPUStatName", "CPUStatAll", "CPUStatUsr", "CPUStatSys", "CPUStatIow"];
+    /// `tkmSysProcMemInfo` columns (values in KiB, percentages as integers).
     pub const SYS_PROC_MEM_INFO: &[&str] = &[
         "MemTotal", "MemFree", "MemAvail", "MemCached", "MemAvailPercent", "Active", "Inactive",
         "Slab", "KReclaimable", "SReclaimable", "SUnreclaim", "KernelStack", "SwapTotal",
         "SwapFree", "SwapCached", "SwapFreePercent", "CmaTotal", "CmaFree",
     ];
+    /// `tkmSysProcDiskStats` columns (cumulative /proc/diskstats counters).
     pub const SYS_PROC_DISK_STATS: &[&str] = &[
         "Major", "Minor", "Name", "ReadsCompleted", "ReadsMerged", "ReadsSpent",
         "WritesCompleted", "WritesMerged", "WritesSpent", "IOInProgress", "IOSpent",
         "IOWeightedMs",
     ];
+    /// `tkmSysProcPressure` columns (PSI averages and totals).
     pub const SYS_PROC_PRESSURE: &[&str] = &[
         "CPUSomeAvg10", "CPUSomeAvg60", "CPUSomeAvg300", "CPUSomeTotal", "CPUFullAvg10",
         "CPUFullAvg60", "CPUFullAvg300", "CPUFullTotal", "MEMSomeAvg10", "MEMSomeAvg60",
@@ -60,6 +81,7 @@ pub mod cols {
         "MEMFullTotal", "IOSomeAvg10", "IOSomeAvg60", "IOSomeAvg300", "IOSomeTotal",
         "IOFullAvg10", "IOFullAvg60", "IOFullAvg300", "IOFullTotal",
     ];
+    /// `tkmSysProcVMStat` columns (cumulative /proc/vmstat counters).
     pub const SYS_PROC_VM_STAT: &[&str] = &[
         "PGpgin", "PGpgout", "PSwpin", "PSwpout", "PGmajfault", "PGreuse", "PGStealKswapd",
         "PGStealDirect", "PGStealKhugepaged", "PGStealAnon", "PGStealFile", "PGScanKswapd",
@@ -69,6 +91,7 @@ pub mod cols {
         "ThpSplitPage", "ThpSplitPageFailed", "ThpZeroPageAlloc", "ThpZeroPageAllocFailed",
         "ThpSwpout", "ThpSwpoutFallback",
     ];
+    /// `tkmProcAcct` columns (taskstats fields).
     pub const PROC_ACCT: &[&str] = &[
         "AcComm", "AcUid", "AcGid", "AcPid", "AcPPid", "AcUTime", "AcSTime", "CpuCount",
         "CpuRunRealTotal", "CpuRunVirtualTotal", "CpuDelayTotal", "CpuDelayAverage", "CoreMem",
@@ -79,37 +102,54 @@ pub mod cols {
         "FreePagesDelayTotal", "FreePagesDelayAverage", "ThrashingCount", "ThrashingDelayTotal",
         "ThrashingDelayAverage",
     ];
+    /// `tkmProcInfo` columns.
     pub const PROC_INFO: &[&str] = &[
         "Comm", "PID", "PPID", "ContextId", "ContextName", "CpuTime", "CpuPercent", "MemRSS",
         "MemPSS", "FDCount",
     ];
+    /// `tkmContextInfo` columns.
     pub const CONTEXT_INFO: &[&str] = &[
         "ContextId", "ContextName", "TotalCpuTime", "TotalCpuPercent", "TotalMemRSS",
         "TotalMemPSS", "TotalFDCount",
     ];
+    /// `tkmSysProcBuddyInfo` columns (`Data` holds the free counts per order, space separated).
     pub const SYS_PROC_BUDDY_INFO: &[&str] = &["Name", "Zone", "Data"];
+    /// `tkmSysProcWireless` columns.
     pub const SYS_PROC_WIRELESS: &[&str] = &[
         "Name", "Status", "QualityLink", "QualityLevel", "QualityNoise", "DiscardedNWId",
         "DiscardedCrypt", "DiscardedFrag", "DiscardedRetry", "DiscardedMisc", "MissedBeacon",
     ];
 }
 
+/// A data table of the schema, one per TaskMonitor data source.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Table {
+    /// `tkmProcEvent`
     ProcEvent,
+    /// `tkmSysProcStat` (list: all-CPU and per-core rows)
     SysProcStat,
+    /// `tkmSysProcMemInfo`
     SysProcMemInfo,
+    /// `tkmSysProcDiskStats` (list: one row per disk)
     SysProcDiskStats,
+    /// `tkmSysProcPressure`
     SysProcPressure,
+    /// `tkmSysProcVMStat`
     SysProcVmStat,
+    /// `tkmProcAcct` (one row per process accounting record)
     ProcAcct,
+    /// `tkmProcInfo` (list: one row per process)
     ProcInfo,
+    /// `tkmContextInfo` (list: one row per context)
     ContextInfo,
+    /// `tkmSysProcBuddyInfo` (list: one row per node and zone)
     SysProcBuddyInfo,
+    /// `tkmSysProcWireless` (list: one row per interface)
     SysProcWireless,
 }
 
 impl Table {
+    /// Every table, in the order [`load_session`] reads them.
     pub const ALL: [Table; 11] = [
         Table::SysProcStat,
         Table::SysProcMemInfo,
@@ -124,6 +164,7 @@ impl Table {
         Table::ProcAcct,
     ];
 
+    /// SQL table name, e.g. `"tkmProcInfo"`.
     pub fn name(self) -> &'static str {
         match self {
             Table::ProcEvent => "tkmProcEvent",
@@ -140,6 +181,7 @@ impl Table {
         }
     }
 
+    /// Data column names, in storage order (see [`cols`]).
     pub fn columns(self) -> &'static [&'static str] {
         match self {
             Table::ProcEvent => cols::PROC_EVENT,
@@ -156,7 +198,8 @@ impl Table {
         }
     }
 
-    /// Each Data entry of these tables is one snapshot row per list element.
+    /// Whether one sample of this table is stored as several rows, one per
+    /// list element (cores, disks, processes, contexts, zones, interfaces).
     fn is_list(self) -> bool {
         matches!(
             self,
@@ -169,6 +212,7 @@ impl Table {
         )
     }
 
+    /// `INSERT` statement for one row: time columns, data columns, `SessionId`.
     fn insert_sql(self) -> String {
         let c = self.columns();
         format!(
@@ -180,17 +224,29 @@ impl Table {
     }
 }
 
+/// SQLite integer value; values beyond `i64` are stored as `i64::MAX`.
 fn i(v: impl TryInto<i64>) -> Value {
     Value::Integer(v.try_into().unwrap_or(i64::MAX))
 }
+/// SQLite text value.
 fn t(s: &str) -> Value {
     Value::Text(s.to_string())
 }
+/// SQLite real value.
 fn r(v: f32) -> Value {
     Value::Real(v as f64)
 }
 
-/// Map a sample to (table, rows of data-column values).
+/// Maps a payload to its table and data-column values.
+///
+/// # Arguments
+/// * `p` - The payload to store.
+///
+/// # Returns
+/// The table and one row of values per stored row, each in the order of
+/// [`Table::columns`] (without the time columns and `SessionId`). The
+/// all-CPU line of /proc/stat is stored as a row named `cpu` before the
+/// per-core rows.
 pub fn rows_of(p: &Payload) -> (Table, Vec<Vec<Value>>) {
     match p {
         Payload::ProcEvent(e) => (
@@ -326,38 +382,76 @@ pub fn rows_of(p: &Payload) -> (Table, Vec<Vec<Value>>) {
 // Recorder
 // ---------------------------------------------------------------------------
 
+/// Messages from a [`Recorder`] to its writer thread.
 #[allow(clippy::large_enum_variant)]
 enum StoreMsg {
+    /// Start a session (ends the current one first).
     Begin {
+        /// The device's `SessionInfo` (hash, core count).
         info: monitor::SessionInfo,
+        /// Device the session belongs to.
         target: DeviceTarget,
+        /// Start time, seconds since the epoch.
         started: u64,
     },
+    /// Queue a sample for the current session.
     Sample(Arc<Sample>),
+    /// End the current session.
     End {
+        /// End time, seconds since the epoch.
         ended: u64,
     },
 }
 
+/// Counters the recorder thread updates for the status bar.
 #[derive(Default)]
 pub struct RecorderStats {
+    /// Data rows written since the recorder was opened.
     pub rows: AtomicU64,
+    /// Sessions started since the recorder was opened.
     pub sessions: AtomicU64,
+    /// Last SQLite error, if any.
     pub last_error: Mutex<Option<String>>,
 }
 
 /// Background SQLite writer. Dropping it flushes and closes the session.
+///
+/// Calls only queue messages, so the UI and network threads never wait on
+/// the disk. Samples are written in one transaction per flush
+/// ([`FLUSH_EVERY`] or [`FLUSH_ROWS`], whichever comes first).
 pub struct Recorder {
+    /// Queue to the writer thread; `None` once dropping.
     tx: Option<Sender<StoreMsg>>,
+    /// The writer thread, joined on drop.
     join: Option<JoinHandle<()>>,
+    /// Rows, sessions and errors, for display.
     pub stats: Arc<RecorderStats>,
+    /// Database file being written.
     pub path: PathBuf,
 }
 
+/// Longest time samples wait in memory before being written.
 const FLUSH_EVERY: Duration = Duration::from_secs(1);
+/// Queued samples that trigger an early flush.
 const FLUSH_ROWS: usize = 5000;
 
 impl Recorder {
+    /// Opens (or creates) a database and starts the writer thread.
+    ///
+    /// Missing parent folders are created and the tables are created if
+    /// the file is new ([`open_rw`]).
+    ///
+    /// # Arguments
+    /// * `path` - Database file.
+    ///
+    /// # Returns
+    /// The recorder, with no session open yet.
+    ///
+    /// # Errors
+    /// SQLite errors from opening the file or creating the tables.
+    ///
+    /// # Panics
+    /// If the OS refuses to create a thread.
     pub fn open(path: &Path) -> rusqlite::Result<Self> {
         if let Some(dir) = path.parent() {
             let _ = std::fs::create_dir_all(dir);
@@ -378,18 +472,34 @@ impl Recorder {
         })
     }
 
+    /// Starts recording a new session; an open session is ended first.
+    ///
+    /// Adds or updates the device row and inserts a session row with
+    /// `EndTimestamp` 0. A session with the same hash is replaced, as
+    /// TkmReader does.
+    ///
+    /// # Arguments
+    /// * `info` - The device's `SessionInfo`.
+    /// * `target` - Device the session belongs to.
+    /// * `started` - Start time, seconds since the epoch.
     pub fn begin_session(&self, info: monitor::SessionInfo, target: DeviceTarget, started: u64) {
         self.send(StoreMsg::Begin { info, target, started });
     }
 
+    /// Queues a sample for the open session; ignored when none is open.
     pub fn sample(&self, s: Arc<Sample>) {
         self.send(StoreMsg::Sample(s));
     }
 
+    /// Flushes and ends the open session.
+    ///
+    /// # Arguments
+    /// * `ended` - End time stored in `EndTimestamp`, seconds since the epoch.
     pub fn end_session(&self, ended: u64) {
         self.send(StoreMsg::End { ended });
     }
 
+    /// Queues a message; a stopped writer drops it silently.
     fn send(&self, m: StoreMsg) {
         if let Some(tx) = &self.tx {
             let _ = tx.send(m);
@@ -406,6 +516,16 @@ impl Drop for Recorder {
     }
 }
 
+/// Opens a database for writing and creates any missing tables.
+///
+/// Foreign keys are enabled (so deleting a session cascades) and a 5 s busy
+/// timeout lets a reader and the recorder share the file.
+///
+/// # Arguments
+/// * `path` - Database file; created if missing.
+///
+/// # Errors
+/// SQLite errors from opening or from the `CREATE TABLE` statements.
 pub fn open_rw(path: &Path) -> rusqlite::Result<Connection> {
     let conn = Connection::open(path)?;
     conn.busy_timeout(Duration::from_secs(5))?;
@@ -414,13 +534,22 @@ pub fn open_rw(path: &Path) -> rusqlite::Result<Connection> {
     Ok(conn)
 }
 
+/// State of the recorder thread.
 struct Writer {
+    /// The database.
     conn: Connection,
+    /// Row id of the open session in `tkmSessions`.
     session_id: Option<i64>,
+    /// Samples not yet written.
     pending: Vec<Arc<Sample>>,
+    /// Shared counters.
     stats: Arc<RecorderStats>,
 }
 
+/// Recorder thread body: applies messages and flushes on time or size.
+///
+/// When the [`Recorder`] is dropped the channel closes; the thread then
+/// flushes, ends the open session with the current time and exits.
 fn writer(conn: Connection, rx: Receiver<StoreMsg>, stats: Arc<RecorderStats>) {
     let mut w = Writer {
         conn,
@@ -461,6 +590,7 @@ fn writer(conn: Connection, rx: Receiver<StoreMsg>, stats: Arc<RecorderStats>) {
 }
 
 impl Writer {
+    /// Logs an error and keeps it in [`RecorderStats::last_error`].
     fn report<T>(&self, r: rusqlite::Result<T>) {
         if let Err(e) = r {
             log::error!("recorder: {e}");
@@ -468,6 +598,10 @@ impl Writer {
         }
     }
 
+    /// Inserts the device (if new) and the session rows in one transaction.
+    ///
+    /// # Errors
+    /// SQLite errors; the session stays closed.
     fn begin(&mut self, info: &monitor::SessionInfo, target: &DeviceTarget, started: u64) -> rusqlite::Result<()> {
         let dev_hash = device_hash(&target.address, target.port);
         let tx = self.conn.transaction()?;
@@ -500,6 +634,7 @@ impl Writer {
         Ok(())
     }
 
+    /// Sets `EndTimestamp` of the open session and closes it.
     fn end(&mut self, ended: u64) {
         if let Some(id) = self.session_id.take() {
             let r = self.conn.execute(
@@ -510,6 +645,7 @@ impl Writer {
         }
     }
 
+    /// Writes all pending samples in one transaction.
     fn flush(&mut self) {
         if self.pending.is_empty() {
             return;
@@ -537,6 +673,14 @@ impl Writer {
     }
 }
 
+/// Session name as TkmReader forms it: `<device name>.<YYYYmmdd-HHMMSS>`.
+///
+/// # Arguments
+/// * `target` - Device, for its name.
+/// * `started` - Start time, seconds since the epoch (formatted in local time).
+///
+/// # Returns
+/// For example `board.20261205-151438`.
 pub fn session_name(target: &DeviceTarget, started: u64) -> String {
     let ts = chrono::DateTime::from_timestamp(started as i64, 0)
         .map(|d| d.with_timezone(&chrono::Local).format("%Y%m%d-%H%M%S").to_string())
@@ -544,7 +688,18 @@ pub fn session_name(target: &DeviceTarget, started: u64) -> String {
     format!("{}.{}", target.name, ts)
 }
 
-/// Insert one sample under `session_id`; returns the number of rows written.
+/// Inserts one sample.
+///
+/// # Arguments
+/// * `conn` - Open database (usually inside a transaction).
+/// * `session_id` - Row id of the session in `tkmSessions`.
+/// * `s` - The sample.
+///
+/// # Returns
+/// Number of rows written (one per list entry for list payloads).
+///
+/// # Errors
+/// SQLite errors from preparing or executing the insert.
 pub fn insert_sample(conn: &Connection, session_id: i64, s: &Sample) -> rusqlite::Result<u64> {
     let (table, rows) = rows_of(&s.payload);
     let mut stmt = conn.prepare_cached(&table.insert_sql())?;
@@ -565,19 +720,34 @@ pub fn insert_sample(conn: &Connection, session_id: i64, s: &Sample) -> rusqlite
 // Reader
 // ---------------------------------------------------------------------------
 
+/// One recorded session, joined with its device.
 #[derive(Debug, Clone)]
 pub struct SessionRow {
+    /// `tkmSessions.Id`.
     pub id: i64,
+    /// Session hash the device issued.
     pub hash: String,
+    /// Session name (see [`session_name`]).
     pub name: String,
+    /// CPU cores of the device.
     pub core_count: u32,
+    /// Start time, seconds since the epoch.
     pub start: u64,
+    /// End time, seconds since the epoch; 0 while recording or if the
+    /// recorder stopped without ending it.
     pub end: u64,
+    /// Device name (empty if the device row is missing).
     pub device_name: String,
+    /// Device address.
     pub device_address: String,
+    /// Device TCP port.
     pub device_port: i64,
 }
 
+/// Opens a database read-only, with a 5 s busy timeout.
+///
+/// # Errors
+/// SQLite errors, e.g. when the file doesn't exist.
 pub fn open_ro(path: &Path) -> rusqlite::Result<Connection> {
     let conn = Connection::open_with_flags(
         path,
@@ -587,6 +757,13 @@ pub fn open_ro(path: &Path) -> rusqlite::Result<Connection> {
     Ok(conn)
 }
 
+/// Lists the sessions of a database, newest first.
+///
+/// # Arguments
+/// * `path` - Database file.
+///
+/// # Errors
+/// SQLite errors, e.g. a missing file or a database without the schema.
 pub fn list_sessions(path: &Path) -> rusqlite::Result<Vec<SessionRow>> {
     let conn = open_ro(path)?;
     let mut stmt = conn.prepare(
@@ -612,6 +789,14 @@ pub fn list_sessions(path: &Path) -> rusqlite::Result<Vec<SessionRow>> {
         .collect()
 }
 
+/// Deletes a session and all its samples, in one transaction.
+///
+/// # Arguments
+/// * `path` - Database file.
+/// * `session_id` - `tkmSessions.Id` of the session.
+///
+/// # Errors
+/// SQLite errors; nothing is deleted then.
 pub fn delete_session(path: &Path, session_id: i64) -> rusqlite::Result<()> {
     let conn = open_rw(path)?;
     let tx = conn.unchecked_transaction()?;
@@ -622,15 +807,28 @@ pub fn delete_session(path: &Path, session_id: i64) -> rusqlite::Result<()> {
     tx.commit()
 }
 
+/// Names of the columns a table has, empty if the table is missing.
 fn existing_columns(conn: &Connection, table: &str) -> rusqlite::Result<HashSet<String>> {
     let mut stmt = conn.prepare(&format!("PRAGMA table_info({table})"))?;
     let names = stmt.query_map([], |r| r.get::<_, String>(1))?.collect::<Result<_, _>>()?;
     Ok(names)
 }
 
-/// Read every sample of one session, calling `f` for each, table by table.
+/// Reads every sample of one session, table by table.
+///
 /// Rows of list tables that share the same timestamps are regrouped into one
-/// snapshot sample. Columns missing in older databases read as 0 / "".
+/// snapshot sample; a repeated entry also starts a new snapshot, so two
+/// snapshots taken in the same second stay separate. Columns missing in
+/// older databases read as 0 or "".
+///
+/// # Arguments
+/// * `path` - Database file.
+/// * `session_id` - `tkmSessions.Id` of the session.
+/// * `f` - Called with each sample, in row order within each table.
+/// * `progress` - Called with each table before it is read.
+///
+/// # Errors
+/// SQLite errors from opening or querying.
 pub fn load_session(
     path: &Path,
     session_id: i64,
@@ -692,12 +890,20 @@ pub fn load_session(
     Ok(())
 }
 
+/// Data columns of a result row, read leniently.
+///
+/// Old or hand-made databases may hold NULL, text or real values where the
+/// schema says integer; the readers below convert what they can and read
+/// anything else as zero or empty.
 struct RowVals<'a, 'b> {
+    /// The row.
     row: &'a rusqlite::Row<'b>,
+    /// Index of the first data column (after the time columns).
     base: usize,
 }
 
 impl RowVals<'_, '_> {
+    /// Data column `k` as `u64`.
     fn u(&self, k: usize) -> rusqlite::Result<u64> {
         Ok(match self.row.get_ref(self.base + k)? {
             rusqlite::types::ValueRef::Integer(v) => v as u64,
@@ -706,9 +912,11 @@ impl RowVals<'_, '_> {
             _ => 0,
         })
     }
+    /// Data column `k` as `u32` (truncating).
     fn u32(&self, k: usize) -> rusqlite::Result<u32> {
         Ok(self.u(k)? as u32)
     }
+    /// Data column `k` as `i32`.
     fn i32(&self, k: usize) -> rusqlite::Result<i32> {
         Ok(match self.row.get_ref(self.base + k)? {
             rusqlite::types::ValueRef::Integer(v) => v as i32,
@@ -716,6 +924,7 @@ impl RowVals<'_, '_> {
             _ => 0,
         })
     }
+    /// Data column `k` as `f32`.
     fn f(&self, k: usize) -> rusqlite::Result<f32> {
         Ok(match self.row.get_ref(self.base + k)? {
             rusqlite::types::ValueRef::Integer(v) => v as f32,
@@ -723,6 +932,7 @@ impl RowVals<'_, '_> {
             _ => 0.0,
         })
     }
+    /// Data column `k` as text (integers are formatted).
     fn s(&self, k: usize) -> rusqlite::Result<String> {
         Ok(match self.row.get_ref(self.base + k)? {
             rusqlite::types::ValueRef::Text(s) => String::from_utf8_lossy(s).into_owned(),
@@ -732,6 +942,10 @@ impl RowVals<'_, '_> {
     }
 }
 
+/// An empty list payload for a list table.
+///
+/// # Panics
+/// If `t` is not a list table.
 fn empty_list(t: Table) -> Payload {
     match t {
         Table::SysProcStat => Payload::SysProcStat(Default::default()),
@@ -744,6 +958,10 @@ fn empty_list(t: Table) -> Payload {
     }
 }
 
+/// Appends one stored row to a list payload.
+///
+/// # Errors
+/// SQLite errors from reading the row.
 fn push_list_row(p: &mut Payload, v: &RowVals) -> rusqlite::Result<()> {
     match p {
         Payload::SysProcStat(s) => {
@@ -818,6 +1036,13 @@ fn push_list_row(p: &mut Payload, v: &RowVals) -> rusqlite::Result<()> {
     Ok(())
 }
 
+/// Builds the payload of a single-row table from one stored row.
+///
+/// # Panics
+/// If `t` is a list table.
+///
+/// # Errors
+/// SQLite errors from reading the row.
 fn single_row(t: Table, v: &RowVals) -> rusqlite::Result<Payload> {
     Ok(match t {
         Table::ProcEvent => Payload::ProcEvent(monitor::ProcEvent {

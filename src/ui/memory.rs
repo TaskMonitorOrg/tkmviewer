@@ -1,10 +1,21 @@
 //! Extended meminfo, VM counter rates and buddy allocator state.
+//!
+//! # See also
+//! - /proc/meminfo: <https://docs.kernel.org/filesystems/proc.html#meminfo>
+//! - /proc/vmstat and /proc/buddyinfo: proc(5),
+//!   <https://man7.org/linux/man-pages/man5/proc.5.html>
 
 use egui::{RichText, Ui};
 
 use super::widgets::{self as w, FILL, Series, View, color, panel_h, time_plot};
 use crate::model::{VM_FIELDS, vm_values};
 
+/// Draws the Memory tab: breakdown and paging charts, then the meminfo,
+/// vmstat and buddyinfo tables.
+///
+/// # Arguments
+/// * `ui` - The central panel.
+/// * `v` - Models and chart windows to draw from.
 pub fn show(ui: &mut Ui, v: &View) {
     let (m, hm, win) = (v.now, v.hist, v.win);
     egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {

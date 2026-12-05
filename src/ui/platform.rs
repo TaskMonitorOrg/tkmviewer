@@ -2,6 +2,19 @@
 //! window options, the system UI and monospace fonts, the OS accent color,
 //! light/dark following the OS, and widget metrics close to each platform's
 //! own toolkit (AppKit, WinUI 3 / Fluent, libadwaita).
+//!
+//! # Usage
+//!
+//! `main` passes [`native_options`] to `eframe::run_native`; [`crate::ui::TkmApp::new`]
+//! calls [`setup`] once and then [`apply_theme`] with the saved theme; every
+//! frame calls [`sync_theme`].
+//!
+//! # See also
+//!
+//! - Apple Human Interface Guidelines: <https://developer.apple.com/design/human-interface-guidelines>
+//! - Fluent 2 / WinUI 3 design: <https://fluent2.microsoft.design>
+//! - GNOME Human Interface Guidelines (libadwaita): <https://developer.gnome.org/hig/>
+//! - fontique system font lookup: <https://docs.rs/fontique>
 
 use std::process::Command;
 use std::sync::Arc;
@@ -14,13 +27,18 @@ use super::widgets::color;
 /// Windows/X11 window class.
 pub const APP_ID: &str = "tkmviewer";
 
+/// Host platform families with their own look.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Os {
+    /// macOS (AppKit look).
     MacOs,
+    /// Windows 10/11 (Fluent look).
     Windows,
+    /// Linux and other Unix systems (libadwaita look).
     Linux,
 }
 
+/// The platform this binary was built for, fixed at compile time.
 pub const OS: Os = if cfg!(target_os = "macos") {
     Os::MacOs
 } else if cfg!(target_os = "windows") {
@@ -107,6 +125,11 @@ pub fn setup(ctx: &egui::Context) {
 
 /// Switches the theme; TKMVIEWER_THEME=light|dark overrides the choice
 /// (screenshots, testing).
+///
+/// # Arguments
+///
+/// * `ctx` - egui context.
+/// * `pref` - System, Light or Dark (see [`crate::ui::AppTheme`]).
 pub fn apply_theme(ctx: &egui::Context, pref: egui::ThemePreference) {
     let pref = match std::env::var("TKMVIEWER_THEME").as_deref() {
         Ok("light") => egui::ThemePreference::Light,
@@ -121,6 +144,13 @@ pub fn sync_theme(ctx: &egui::Context) {
     color::set_dark(ctx.theme() == Theme::Dark);
 }
 
+/// Widget visuals for one theme: accent-colored selection and hyperlinks,
+/// platform corner radii and surface colors ([`surfaces`]), and subtle
+/// borders.
+///
+/// # Arguments
+///
+/// * `theme` - dark or light.
 fn visuals(theme: Theme) -> Visuals {
     let dark = theme == Theme::Dark;
     let mut v = if dark { Visuals::dark() } else { Visuals::light() };
@@ -263,6 +293,13 @@ pub fn accent() -> Option<Color32> {
     }
 }
 
+/// Runs a command and returns its trimmed standard output.
+///
+/// On Windows the child gets `CREATE_NO_WINDOW` so no console flashes up.
+///
+/// # Returns
+///
+/// `None` when the command cannot start or exits with an error.
 fn run(cmd: &str, args: &[&str]) -> Option<String> {
     let mut c = Command::new(cmd);
     c.args(args);
@@ -277,6 +314,9 @@ fn run(cmd: &str, args: &[&str]) -> Option<String> {
 }
 
 /// `defaults read -g AppleAccentColor`: absent means the default blue.
+///
+/// The values are -1 graphite, 0 red, 1 orange, 2 yellow, 3 green, 5 purple
+/// and 6 pink; the colors are the macOS system colors.
 fn macos_accent() -> Option<Color32> {
     let g = Color32::from_rgb;
     let v = run("defaults", &["read", "-g", "AppleAccentColor"]).and_then(|s| s.parse::<i32>().ok());
@@ -293,6 +333,8 @@ fn macos_accent() -> Option<Color32> {
 }
 
 /// `HKCU\Software\Microsoft\Windows\DWM\AccentColor`, a DWORD in ABGR order.
+///
+/// Read with `reg query` to avoid a registry crate dependency.
 fn windows_accent() -> Option<Color32> {
     let out = run("reg", &["query", r"HKCU\Software\Microsoft\Windows\DWM", "/v", "AccentColor"])?;
     let hex = out.split_whitespace().find_map(|w| w.strip_prefix("0x"))?;
@@ -301,6 +343,12 @@ fn windows_accent() -> Option<Color32> {
 }
 
 /// GNOME 47+ `accent-color`, then KDE's `AccentColor` in kdeglobals.
+///
+/// GNOME names map to the libadwaita accent palette; KDE stores `r,g,b`.
+///
+/// # See also
+///
+/// <https://gnome.pages.gitlab.gnome.org/libadwaita/doc/main/enum.AccentColor.html>
 fn linux_accent() -> Option<Color32> {
     let g = Color32::from_rgb;
     if let Some(name) = run("gsettings", &["get", "org.gnome.desktop.interface", "accent-color"]) {
