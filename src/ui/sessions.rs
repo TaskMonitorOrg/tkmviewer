@@ -147,7 +147,7 @@ pub fn show(ui: &mut Ui, db_path: &mut PathBuf, live_hash: Option<&str>, connect
                     ui.label(format!("{} ({}:{})", r.device_name, r.device_address, r.device_port));
                 });
                 row.col(|ui| {
-                    ui.label(RichText::new(&r.hash).monospace().color(color::dim()));
+                    ui.label(RichText::new(w::fmt_session(&r.hash)).monospace().color(color::dim()));
                 });
                 row.col(|ui| {
                     ui.label(r.core_count.to_string());

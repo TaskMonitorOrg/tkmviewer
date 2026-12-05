@@ -521,7 +521,7 @@ impl TkmApp {
                             true,
                         );
                     }
-                    self.note(format!("session {} started", view.hash), false);
+                    self.note(format!("session {} started", widgets::fmt_session(&view.hash)), false);
                     self.live = Model::new();
                     self.live_samples.clear();
                     self.inspect = None;
@@ -856,7 +856,7 @@ impl TkmApp {
                         back_to_live = true;
                     }
                     ui.label(RichText::new(&v.device).strong().color(color::title()));
-                    ui.label(RichText::new(format!("session {}", v.hash)).color(color::dim()));
+                    ui.label(RichText::new(format!("session {}", widgets::fmt_session(&v.hash))).color(color::dim()));
                     ui.label(RichText::new(format!("{} cores", v.core_count)).color(color::dim()));
                     ui.label(RichText::new(format!("{} samples", sv.sample_count())).color(color::dim()));
                     pick_badge(ui, &mut clear_pick);
@@ -864,7 +864,7 @@ impl TkmApp {
                 }
                 widgets::mode_icon(ui, widgets::Mode::Live);
                 ui.label(RichText::new(&v.device).strong().color(color::title()));
-                ui.label(RichText::new(format!("session {}", v.hash)).color(color::dim()));
+                ui.label(RichText::new(format!("session {}", widgets::fmt_session(&v.hash))).color(color::dim()));
                 ui.label(RichText::new(format!("{} cores", v.core_count)).color(color::dim()));
                 if !v.libtkm_version.is_empty() {
                     let ok = v.libtkm_version == SCHEMA_VERSION;
