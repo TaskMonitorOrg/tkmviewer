@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 [package]
 name = "tkmviewer"
-version = "2.0.0-alpha.1"
+version = "2.0.0-alpha.2"
 edition = "2024"
 description = "Live viewer and recorder for TaskMonitor devices"
 license = "GPL-3.0-or-later"
