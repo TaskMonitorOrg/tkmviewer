@@ -111,10 +111,9 @@ flatpak:
   extends: .release-tag
   image: ghcr.io/flathub-infra/flatpak-github-actions:freedesktop-25.08
   script:
-    # Lists every crate of Cargo.lock as a source for the offline build.
-    - dnf install -y python3-aiohttp python3-tomlkit
-    - curl -sSfL -o /tmp/flatpak-cargo-generator.py https://raw.githubusercontent.com/flatpak/flatpak-builder-tools/master/cargo/flatpak-cargo-generator.py
-    - python3 /tmp/flatpak-cargo-generator.py Cargo.lock -o packaging/linux/generated-cargo-sources.json
+    # Lists every crate of Cargo.lock as a source for the offline build
+    # (the image ships flatpak-cargo-generator).
+    - flatpak-cargo-generator Cargo.lock -o packaging/linux/generated-cargo-sources.json
     - flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
     # rofiles-fuse needs FUSE, which containers lack.
     - flatpak-builder --user --install-deps-from=flathub --disable-rofiles-fuse --force-clean
