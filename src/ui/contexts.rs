@@ -3,7 +3,7 @@
 use egui::{RichText, Ui};
 use egui_extras::{Column, TableBuilder};
 
-use super::widgets::{self as w, Series, View, color, panel, sort_header, time_plot};
+use super::widgets::{self as w, FILL, Series, View, color, panel_h, sort_header, time_plot};
 
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
 pub enum Col {
@@ -45,7 +45,7 @@ pub fn show(ui: &mut Ui, v: &View, st: &mut State) {
     top.sort_by(|a, b| b.total_cpu_percent.cmp(&a.total_cpu_percent).then(b.total_mem_rss.cmp(&a.total_mem_rss)));
     let top: Vec<_> = top.into_iter().take(5).collect();
     ui.columns(2, |c| {
-        panel(&mut c[0], "CPU % by context (top 5)", |ui| {
+        panel_h(&mut c[0], "CPU % by context (top 5)", 220.0, |ui| {
             let s = top
                 .iter()
                 .enumerate()
@@ -53,9 +53,9 @@ pub fn show(ui: &mut Ui, v: &View, st: &mut State) {
                     hm.ctx_hist.get(&e.ctx_id).map(|h| Series::new(&e.ctx_name, color::series(i), h.cpu.points_in(win.src, win.from, win.to)))
                 })
                 .collect();
-            time_plot(ui, "ctx_cpu", 170.0, win, None, "%", s);
+            time_plot(ui, "ctx_cpu", FILL, win, None, "%", s);
         });
-        panel(&mut c[1], "RSS by context (top 5)", |ui| {
+        panel_h(&mut c[1], "RSS by context (top 5)", 220.0, |ui| {
             let s = top
                 .iter()
                 .enumerate()
@@ -63,7 +63,7 @@ pub fn show(ui: &mut Ui, v: &View, st: &mut State) {
                     hm.ctx_hist.get(&e.ctx_id).map(|h| Series::new(&e.ctx_name, color::series(i), h.rss.points_in(win.src, win.from, win.to)))
                 })
                 .collect();
-            time_plot(ui, "ctx_rss", 170.0, win, None, "MiB", s);
+            time_plot(ui, "ctx_rss", FILL, win, None, "MiB", s);
         });
     });
     ui.add_space(6.0);

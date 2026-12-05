@@ -2,7 +2,7 @@
 
 use egui::{RichText, Ui};
 
-use super::widgets::{self as w, Series, View, color, panel, time_plot};
+use super::widgets::{self as w, FILL, Series, View, color, panel, panel_h, time_plot};
 use crate::model::{DiskState, Series as Hist};
 
 pub fn show(ui: &mut Ui, v: &View) {
@@ -18,15 +18,15 @@ pub fn show(ui: &mut Ui, v: &View) {
         });
         let top: Vec<_> = disks.iter().take(6).collect();
         ui.columns(2, |c| {
-            panel(&mut c[0], "Disk busy %", |ui| {
+            panel_h(&mut c[0], "Disk busy %", 250.0, |ui| {
                 let s = top
                     .iter()
                     .enumerate()
                     .map(|(i, (n, _))| Series::new(n.as_str(), color::series(i), hdisk(n, |d| &d.busy)))
                     .collect();
-                time_plot(ui, "disk_busy", 200.0, win, Some(100.0), "%", s);
+                time_plot(ui, "disk_busy", FILL, win, Some(100.0), "%", s);
             });
-            panel(&mut c[1], "Disk operations per second (reads + writes)", |ui| {
+            panel_h(&mut c[1], "Disk operations per second (reads + writes)", 250.0, |ui| {
                 let mut s = Vec::new();
                 for (i, (n, _)) in top.iter().enumerate() {
                     s.push(Series::new(n.as_str(), color::series(i), hdisk(n, |d| &d.reads)));
@@ -34,7 +34,7 @@ pub fn show(ui: &mut Ui, v: &View) {
                     wr.fill = true;
                     s.push(wr);
                 }
-                time_plot(ui, "disk_ops", 200.0, win, None, "/s", s);
+                time_plot(ui, "disk_ops", FILL, win, None, "/s", s);
             });
         });
         ui.add_space(6.0);

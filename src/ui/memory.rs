@@ -3,18 +3,19 @@
 use egui::{RichText, Ui};
 
 use super::processes::kv;
-use super::widgets::{self as w, Series, View, color, panel, time_plot};
+use super::widgets::{self as w, FILL, Series, View, color, panel_h, time_plot};
 use crate::model::{VM_FIELDS, vm_values};
 
 pub fn show(ui: &mut Ui, v: &View) {
     let (m, hm, win) = (v.now, v.hist, v.win);
     egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+        const CHART_ROW: f32 = 270.0;
         ui.columns(2, |c| {
-            panel(&mut c[0], "Memory breakdown", |ui| {
+            panel_h(&mut c[0], "Memory breakdown", CHART_ROW, |ui| {
                 time_plot(
                     ui,
                     "mem_breakdown",
-                    220.0,
+                    FILL,
                     v.fast,
                     None,
                     "MiB",
@@ -27,14 +28,14 @@ pub fn show(ui: &mut Ui, v: &View) {
                     ],
                 );
             });
-            panel(&mut c[1], "Paging (per second)", |ui| {
+            panel_h(&mut c[1], "Paging (per second)", CHART_ROW, |ui| {
                 if m.vm.is_none() {
                     ui.label(RichText::new("No VM statistics (SysProcVMStat not enabled on device).").color(color::dim()));
                 }
                 time_plot(
                     ui,
                     "vm_rates",
-                    220.0,
+                    FILL,
                     win,
                     None,
                     "/s",
@@ -49,8 +50,10 @@ pub fn show(ui: &mut Ui, v: &View) {
             });
         });
         ui.add_space(6.0);
+        // Tall enough for every /proc/meminfo line; the vmstat list scrolls.
+        let table_row = ui.available_height().max(500.0);
         ui.columns(3, |c| {
-            panel(&mut c[0], "/proc/meminfo", |ui| {
+            panel_h(&mut c[0], "/proc/meminfo", table_row, |ui| {
                 let Some(mem) = &m.mem else {
                     ui.label(RichText::new("No data").color(color::dim()));
                     return;
@@ -80,13 +83,13 @@ pub fn show(ui: &mut Ui, v: &View) {
                     kv(ui, "Swap free %", format!("{}%", mem.swap_percent));
                 });
             });
-            panel(&mut c[1], "/proc/vmstat", |ui| {
+            panel_h(&mut c[1], "/proc/vmstat", table_row, |ui| {
                 let Some((vm, _)) = &m.vm else {
                     ui.label(RichText::new("No data").color(color::dim()));
                     return;
                 };
                 let vals = vm_values(vm);
-                egui::ScrollArea::vertical().id_salt("vm").max_height(420.0).show(ui, |ui| {
+                egui::ScrollArea::vertical().id_salt("vm").max_height(ui.available_height()).show(ui, |ui| {
                     egui::Grid::new("vmstat").num_columns(3).striped(true).spacing([16.0, 2.0]).show(ui, |ui| {
                         for hd in ["Counter", "Total", "Rate/s"] {
                             ui.label(RichText::new(hd).strong().color(color::dim()));
@@ -102,7 +105,7 @@ pub fn show(ui: &mut Ui, v: &View) {
                     });
                 });
             });
-            panel(&mut c[2], "/proc/buddyinfo (free blocks per order)", |ui| {
+            panel_h(&mut c[2], "/proc/buddyinfo (free blocks per order)", table_row, |ui| {
                 if m.buddy.is_empty() {
                     ui.label(RichText::new("No data").color(color::dim()));
                     return;

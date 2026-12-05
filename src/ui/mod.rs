@@ -421,6 +421,9 @@ impl TkmApp {
                     self.settings.tab = t;
                 }
             }
+            // Narrow windows drop the combo box captions so nothing overlaps
+            // the tabs; the combo boxes keep their tooltips.
+            let captions = ui.available_width() > 620.0;
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 egui::widgets::global_theme_preference_buttons(ui);
                 if self.is_connected() {
@@ -447,10 +450,14 @@ impl TkmApp {
                     })
                     .response
                     .on_hover_text(hint);
-                ui.label(RichText::new(if self.saved.is_some() { "Interval" } else { "Window" }).color(color::dim()));
+                if captions {
+                    ui.label(RichText::new(if self.saved.is_some() { "Interval" } else { "Window" }).color(color::dim()));
+                }
+                let short = |s: TimeSource| s.label().trim_end_matches(" time");
+                let src_text = if captions { self.settings.time_source.label() } else { short(self.settings.time_source) };
                 egui::ComboBox::from_id_salt("timesrc")
-                    .selected_text(self.settings.time_source.label())
-                    .width(120.0)
+                    .selected_text(src_text)
+                    .width(if captions { 120.0 } else { 84.0 })
                     .show_ui(ui, |ui| {
                         for s in TimeSource::ALL {
                             ui.selectable_value(&mut self.settings.time_source, s, s.label());
@@ -458,7 +465,9 @@ impl TkmApp {
                     })
                     .response
                     .on_hover_text("Clock for the chart time axis. Monotonic shows the device's raw CLOCK_MONOTONIC seconds.");
-                ui.label(RichText::new("Time source").color(color::dim()));
+                if captions {
+                    ui.label(RichText::new("Time source").color(color::dim()));
+                }
             });
         });
     }
@@ -567,7 +576,9 @@ impl TkmApp {
             match &self.recorder {
                 Some(r) => {
                     let rows = r.stats.rows.load(Ordering::Relaxed);
-                    ui.label(RichText::new(format!("recording: {} rows written to {}", rows, r.path.display())).color(color::dim()));
+                    let file = r.path.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
+                    ui.label(RichText::new(format!("recording: {rows} rows written to {file}")).color(color::dim()))
+                        .on_hover_text(r.path.display().to_string());
                     if let Some(e) = r.stats.last_error.lock().unwrap().as_ref() {
                         ui.label(RichText::new(format!("! {e}")).color(color::red()));
                     }

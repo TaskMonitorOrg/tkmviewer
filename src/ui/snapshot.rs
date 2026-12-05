@@ -23,6 +23,14 @@ impl Tour {
     /// Returns the tab to show, or None when the tour has nothing to change.
     pub fn tick(&mut self, ctx: &egui::Context, has_data: bool) -> Option<Tab> {
         ctx.request_repaint_after(Duration::from_millis(200));
+        if self.step == 0 && self.next_at.is_none()
+            && let Some((w, h)) = std::env::var("TKMVIEWER_SNAPSHOT_SIZE").ok().and_then(|v| {
+                let (w, h) = v.split_once('x')?;
+                Some((w.parse::<f32>().ok()?, h.parse::<f32>().ok()?))
+            })
+        {
+            ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(w, h)));
+        }
         let now = Instant::now();
         let Some(at) = self.next_at else {
             if has_data {

@@ -3,7 +3,7 @@
 use egui::{RichText, Ui};
 
 use super::ViewState;
-use super::widgets::{self as w, PlotWindow, Series, View, color, panel, time_plot};
+use super::widgets::{self as w, FILL, PlotWindow, Series, View, color, panel_h, time_plot};
 use crate::model::Model;
 
 pub fn show(ui: &mut Ui, v: &View, _vs: &mut ViewState) {
@@ -15,7 +15,9 @@ pub fn show(ui: &mut Ui, v: &View, _vs: &mut ViewState) {
         return;
     }
     egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-        let h = ((ui.available_height() - 40.0) / 3.0).clamp(150.0, 320.0);
+        // Three rows that exactly fill the view (6 pt gaps); scroll only
+        // when the window is too short for useful charts.
+        let h = ((ui.available_height() - 24.0) / 3.0).floor().max(200.0);
         cpu_box(ui, m, hm, v.fast, h);
         ui.add_space(6.0);
         ui.columns(2, |c| {
@@ -32,14 +34,30 @@ pub fn show(ui: &mut Ui, v: &View, _vs: &mut ViewState) {
 
 fn cpu_box(ui: &mut Ui, m: &Model, hm: &Model, win: PlotWindow, h: f32) {
     let total = m.cpu.as_ref().and_then(|c| c.cpu.as_ref()).map(|c| c.all).unwrap_or(0);
-    panel(ui, &format!("CPU  {total}%"), |ui| {
+    panel_h(ui, &format!("CPU  {total}%"), h, |ui| {
+        let Some(st) = &m.cpu else { return };
+        // The per-core list keeps the width its content needs; the chart
+        // takes the rest and grows with the window.
+        let cores = st.core.len();
+        let rows_fit = ((ui.available_height() - 24.0) / 21.0).floor().max(1.0) as usize;
+        let cols = cores.div_ceil(rows_fit).clamp(1, 4);
+        const BAR_W: f32 = 120.0;
+        let mono = egui::TextStyle::Monospace.resolve(ui.style());
+        let text_w = |t: String| ui.painter().layout_no_wrap(t, mono.clone(), color::dim()).size().x;
+        let name_w = st.core.iter().map(|c| text_w(c.name.clone())).fold(0.0, f32::max);
+        let pct_w = text_w("100%".into());
+        let sp = ui.spacing().item_spacing.x;
+        let col_w = name_w + sp + BAR_W + sp + pct_w;
+        let summary = st.cpu.as_ref().map(|c| format!("usr {}%  sys {}%  iow {}%", c.usr, c.sys, c.iow)).unwrap_or_default();
+        let cores_w = (col_w * cols as f32 + (cols as f32 - 1.0) * 16.0).max(text_w(summary.clone())) + 4.0;
+        let plot_h = ui.available_height();
+        let plot_w = (ui.available_width() - cores_w - 16.0).max(200.0);
         ui.horizontal_top(|ui| {
-            let plot_w = (ui.available_width() * 0.62).max(240.0);
-            ui.allocate_ui(egui::vec2(plot_w, h), |ui| {
+            ui.allocate_ui(egui::vec2(plot_w, plot_h), |ui| {
                 time_plot(
                     ui,
                     "cpu_total",
-                    h - 8.0,
+                    plot_h,
                     win,
                     Some(100.0),
                     "%",
@@ -51,30 +69,22 @@ fn cpu_box(ui: &mut Ui, m: &Model, hm: &Model, win: PlotWindow, h: f32) {
                     ],
                 );
             });
-            ui.vertical(|ui| {
-                let Some(st) = &m.cpu else { return };
-                if let Some(c) = &st.cpu {
-                    ui.label(
-                        RichText::new(format!("usr {}%  sys {}%  iow {}%", c.usr, c.sys, c.iow))
-                            .monospace()
-                            .color(color::dim()),
-                    );
-                }
-                let cores = st.core.len();
-                let cols = if cores > 16 { 2 } else { 1 };
-                egui::ScrollArea::vertical().id_salt("cores").max_height(h - 24.0).show(ui, |ui| {
-                    egui::Grid::new("cores").num_columns(cols * 2).spacing([6.0, 3.0]).show(ui, |ui| {
-                        let bar_w = (ui.available_width() / cols as f32 - 110.0).max(60.0);
-                        for (i, c) in st.core.iter().enumerate() {
-                            ui.label(RichText::new(format!("{:>6}", c.name)).monospace().color(color::dim()));
-                            ui.horizontal(|ui| {
-                                w::bar(ui, bar_w, 10.0, c.all as f64);
-                                ui.label(RichText::new(format!("{:>3}%", c.all)).monospace());
-                            });
-                            if (i + 1) % cols == 0 {
-                                ui.end_row();
+            ui.add_space(16.0 - sp);
+            ui.allocate_ui(egui::vec2(cores_w, plot_h), |ui| {
+                ui.vertical(|ui| {
+                    ui.set_width(cores_w);
+                    ui.label(RichText::new(summary).monospace().color(color::dim()));
+                    egui::ScrollArea::vertical().id_salt("cores").max_height(plot_h - 24.0).show(ui, |ui| {
+                        egui::Grid::new("cores").num_columns(cols * 3).spacing([sp, 3.0]).min_row_height(18.0).show(ui, |ui| {
+                            for (i, c) in st.core.iter().enumerate() {
+                                ui.add_sized([name_w, 18.0], egui::Label::new(RichText::new(&c.name).monospace().color(color::dim())));
+                                w::bar(ui, BAR_W, 10.0, c.all as f64);
+                                ui.add_sized([pct_w, 18.0], egui::Label::new(RichText::new(format!("{}%", c.all)).monospace()));
+                                if (i + 1) % cols == 0 {
+                                    ui.end_row();
+                                }
                             }
-                        }
+                        });
                     });
                 });
             });
@@ -83,7 +93,7 @@ fn cpu_box(ui: &mut Ui, m: &Model, hm: &Model, win: PlotWindow, h: f32) {
 }
 
 fn mem_box(ui: &mut Ui, m: &Model, hm: &Model, win: PlotWindow, h: f32) {
-    panel(ui, "Memory", |ui| {
+    panel_h(ui, "Memory", h, |ui| {
         if let Some(mem) = &m.mem {
             let used = mem.mem_total.saturating_sub(mem.mem_available);
             let pct = |a: u64, b: u64| if b == 0 { 0.0 } else { a as f64 / b as f64 * 100.0 };
@@ -96,7 +106,7 @@ fn mem_box(ui: &mut Ui, m: &Model, hm: &Model, win: PlotWindow, h: f32) {
         time_plot(
             ui,
             "mem_pct",
-            (h - 110.0).max(90.0),
+            FILL,
             win,
             Some(100.0),
             "%",
@@ -109,7 +119,7 @@ fn mem_box(ui: &mut Ui, m: &Model, hm: &Model, win: PlotWindow, h: f32) {
 }
 
 fn pressure_box(ui: &mut Ui, m: &Model, hm: &Model, win: PlotWindow, h: f32) {
-    panel(ui, "Pressure (PSI avg10)", |ui| {
+    panel_h(ui, "Pressure (PSI avg10)", h, |ui| {
         if let Some(p) = &m.psi {
             let v = |d: &Option<crate::proto::monitor::PsiData>| d.as_ref().map(|d| d.avg10 as f64).unwrap_or(0.0);
             w::meter(ui, "cpu", v(&p.cpu_some), &format!("{:.2}%", v(&p.cpu_some)));
@@ -121,7 +131,7 @@ fn pressure_box(ui: &mut Ui, m: &Model, hm: &Model, win: PlotWindow, h: f32) {
         time_plot(
             ui,
             "psi",
-            (h - 90.0).max(90.0),
+            FILL,
             win,
             None,
             "%",
@@ -135,11 +145,14 @@ fn pressure_box(ui: &mut Ui, m: &Model, hm: &Model, win: PlotWindow, h: f32) {
 }
 
 fn top_procs_box(ui: &mut Ui, m: &Model, h: f32) {
-    panel(ui, &format!("Top processes ({} total)", m.procs.len()), |ui| {
+    panel_h(ui, &format!("Top processes ({} total)", m.procs.len()), h, |ui| {
         let mut v: Vec<_> = m.procs.iter().collect();
         v.sort_by(|a, b| b.cpu_percent.cmp(&a.cpu_percent).then(b.mem_rss.cmp(&a.mem_rss)));
-        let rows = ((h - 40.0) / 18.0).max(5.0) as usize;
-        egui::Grid::new("top_procs").striped(true).num_columns(5).spacing([12.0, 2.0]).show(ui, |ui| {
+        // As many rows as fit in the box (header row included).
+        let text_h = ui.text_style_height(&egui::TextStyle::Monospace).max(ui.text_style_height(&egui::TextStyle::Body));
+        let row_h = text_h.max(ui.spacing().interact_size.y) + 2.0;
+        let rows = ((ui.available_height() / row_h).floor() as usize).saturating_sub(1).max(1);
+        egui::Grid::new("top_procs").striped(true).num_columns(5).spacing([12.0, 2.0]).min_row_height(text_h.max(ui.spacing().interact_size.y)).show(ui, |ui| {
             for hdr in ["PID", "Name", "Context", "CPU%", "RSS"] {
                 ui.label(RichText::new(hdr).strong().color(color::dim()));
             }
@@ -157,7 +170,7 @@ fn top_procs_box(ui: &mut Ui, m: &Model, h: f32) {
 }
 
 fn io_box(ui: &mut Ui, m: &Model, hm: &Model, win: PlotWindow, h: f32) {
-    panel(ui, "Disks & events", |ui| {
+    panel_h(ui, "Disks & events", h, |ui| {
         let mut shown = 0;
         for (name, d) in m.disks.iter().filter(|(_, d)| d.latest.reads_completed + d.latest.writes_completed > 0) {
             if shown >= 4 {
@@ -179,7 +192,7 @@ fn io_box(ui: &mut Ui, m: &Model, hm: &Model, win: PlotWindow, h: f32) {
         time_plot(
             ui,
             "proc_events",
-            (h - 30.0 - shown.max(1) as f32 * 22.0).max(80.0),
+            FILL,
             win,
             None,
             "",

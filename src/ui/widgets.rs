@@ -153,6 +153,30 @@ pub fn load_text_color(pct: f64) -> Color32 {
     if color::is_dark() { c } else { c.lerp_to_gamma(Color32::BLACK, 0.4) }
 }
 
+/// Height for `time_plot` that fills the rest of the enclosing box.
+pub const FILL: f32 = 0.0;
+
+/// A titled box of exactly `height` points, so boxes side by side in a row
+/// line up. Charts inside can take the rest with `time_plot(.., FILL, ..)`.
+pub fn panel_h<R>(ui: &mut Ui, title: &str, height: f32, add: impl FnOnce(&mut Ui) -> R) -> R {
+    Frame::new()
+        .fill(color::panel_bg())
+        .stroke(Stroke::new(1.0, color::border()))
+        .corner_radius(CornerRadius::same(6))
+        .inner_margin(Margin::same(8))
+        .show(ui, |ui| {
+            // Frame margins (2 x 8) and stroke (2 x 1) sit outside the content.
+            let inner = (height - 18.0).max(40.0);
+            ui.set_width(ui.available_width());
+            ui.set_min_height(inner);
+            ui.set_max_height(inner);
+            ui.label(RichText::new(title).color(color::accent_text()).strong());
+            ui.add_space(2.0);
+            add(ui)
+        })
+        .inner
+}
+
 /// Horizontal meter with a label on the left and value text on the right.
 pub fn meter(ui: &mut Ui, label: &str, pct: f64, value: &str) {
     const LABEL_W: f32 = 64.0;
@@ -232,6 +256,7 @@ pub fn time_plot(ui: &mut Ui, id: &str, height: f32, win: PlotWindow, y_max: Opt
         .flat_map(|s| s.pts.iter().map(|p| p[1]))
         .fold(0.0_f64, f64::max);
     let top = y_max.unwrap_or_else(|| nice_ceil(auto_max.max(1e-9) * 1.1));
+    let height = if height <= FILL { ui.available_height().max(40.0) } else { height };
     Plot::new(id)
         .height(height)
         .legend(Legend::default().position(Corner::LeftTop).background_alpha(0.6))

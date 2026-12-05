@@ -60,6 +60,8 @@ pub fn native_options() -> eframe::NativeOptions {
         centered: true,
         // Glyphs our fonts lack (CJK process names, symbols) come from the OS.
         system_font_fallback: true,
+        // Screenshot tours keep their state apart from the user's settings.
+        persistence_path: std::env::var_os("TKMVIEWER_SNAPSHOT_DIR").map(|d| std::path::PathBuf::from(d).join("state.ron")),
         ..Default::default()
     }
 }
