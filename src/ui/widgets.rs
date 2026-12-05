@@ -248,6 +248,54 @@ pub enum Mode {
     Saved,
 }
 
+/// Green live mark: a dot with two arcs on each side.
+///
+/// # Arguments
+/// * `p` - Painter to draw with.
+/// * `c` - Center of the mark.
+/// * `h` - Height of the mark; it is 1.25 `h` wide.
+fn paint_live(p: &egui::Painter, c: egui::Pos2, h: f32) {
+    let green = Color32::from_rgb(0x34, 0xc7, 0x59);
+    let stroke = Stroke::new((h * 0.11).max(1.5), green);
+    let arc = |r: f32, from: f32, to: f32| -> Vec<egui::Pos2> {
+        (0..=12).map(|i| from + (to - from) * i as f32 / 12.0).map(|a| c + r * Vec2::angled(a)).collect()
+    };
+    p.circle_filled(c, h * 0.16, green);
+    use std::f32::consts::FRAC_PI_4 as Q;
+    for r in [h * 0.32, h * 0.50] {
+        for mid in [0.0_f32, std::f32::consts::PI] {
+            p.add(egui::Shape::line(arc(r, mid - Q, mid + Q), stroke));
+        }
+    }
+}
+
+/// Icon button that leaves a saved session: the green live mark when a
+/// live session is running to go back to, else a cross that closes the
+/// saved session. The caller attaches the tooltip.
+///
+/// # Arguments
+/// * `ui` - Where to add the button.
+/// * `to_live` - A live session is running.
+///
+/// # Returns
+/// The button's response.
+pub fn leave_saved_button(ui: &mut Ui, to_live: bool) -> egui::Response {
+    let h = ui.spacing().interact_size.y;
+    let resp = ui.add(egui::Button::new("").min_size(Vec2::new(h * 1.2, h)));
+    let p = ui.painter();
+    let c = resp.rect.center();
+    if to_live {
+        paint_live(p, c, h * 0.62);
+    } else {
+        let color = ui.style().interact(&resp).fg_stroke.color;
+        let stroke = Stroke::new(1.6, color);
+        let r = h * 0.2;
+        p.line_segment([c + Vec2::new(-r, -r), c + Vec2::new(r, r)], stroke);
+        p.line_segment([c + Vec2::new(-r, r), c + Vec2::new(r, -r)], stroke);
+    }
+    resp
+}
+
 /// Session mode icon for the session strip.
 ///
 /// A green broadcast mark for a live device, an amber database cylinder for
@@ -265,21 +313,8 @@ pub fn mode_icon(ui: &mut Ui, mode: Mode) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(h * 1.25, h), Sense::hover());
     let p = ui.painter();
     let c = rect.center();
-    let arc = |r: f32, from: f32, to: f32| -> Vec<egui::Pos2> {
-        (0..=12).map(|i| from + (to - from) * i as f32 / 12.0).map(|a| c + r * Vec2::angled(a)).collect()
-    };
     match mode {
-        Mode::Live => {
-            let green = Color32::from_rgb(0x34, 0xc7, 0x59);
-            let stroke = Stroke::new((h * 0.11).max(1.5), green);
-            p.circle_filled(c, h * 0.16, green);
-            use std::f32::consts::FRAC_PI_4 as Q;
-            for r in [h * 0.32, h * 0.50] {
-                for mid in [0.0_f32, std::f32::consts::PI] {
-                    p.add(egui::Shape::line(arc(r, mid - Q, mid + Q), stroke));
-                }
-            }
-        }
+        Mode::Live => paint_live(p, c, h),
         Mode::Saved => {
             let amber = Color32::from_rgb(0xff, 0xb3, 0x00);
             let stroke = Stroke::new((h * 0.10).max(1.4), amber);

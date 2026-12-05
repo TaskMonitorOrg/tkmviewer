@@ -367,6 +367,9 @@ struct Inspect {
 /// of the interval when that is shorter).
 const LIVE_KEEP_SECS: u64 = 3600;
 
+/// Width of the saved-session picker at the right of the session strip.
+const PICKER_W: f32 = 260.0;
+
 impl TkmApp {
     /// Creates the app: sets up fonts and themes, restores [`Settings`],
     /// applies the default time source and window, and connects or opens the
@@ -859,71 +862,102 @@ impl TkmApp {
         };
         {
             let (model, view) = self.model();
-            ui.horizontal_wrapped(|ui| {
-                // With no live connection, any recorded session can be picked here.
+            let saved = self.saved.as_ref().map(|s| (s.row.id, s.row.name.clone(), s.sample_count()));
+            let loading = match &self.loading {
+                Loading::Running { what, .. } => Some(what.clone()),
+                _ => None,
+            };
+            let to_live = self.live_session.is_some();
+            ui.horizontal(|ui| {
+                // Right side: the saved-session picker (only without a live
+                // connection) and, while a saved session is shown, the button
+                // that leaves it. The session details take the rest.
+                let sp = ui.spacing().item_spacing.x;
+                let h = ui.spacing().interact_size.y;
+                let mut right_w = 0.0;
                 if !connected {
-                    let cur = self.saved.as_ref().map(|s| s.row.name.clone());
-                    egui::ComboBox::from_id_salt("session_pick")
-                        .selected_text(cur.unwrap_or_else(|| "Open a saved session…".into()))
-                        .width(260.0)
-                        .show_ui(ui, |ui| {
-                            if self.vs.sessions.rows.is_empty() {
-                                ui.label(RichText::new("No sessions in the database").color(color::dim()));
+                    right_w += PICKER_W + 2.0 * ui.spacing().button_padding.x + h + sp;
+                }
+                if saved.is_some() {
+                    right_w += h * 1.2 + sp;
+                }
+                if loading.is_some() {
+                    right_w += 180.0;
+                }
+                let left_w = (ui.available_width() - right_w).max(120.0);
+                ui.allocate_ui_with_layout(
+                    egui::vec2(left_w, h),
+                    egui::Layout::left_to_right(egui::Align::Center).with_main_wrap(true),
+                    |ui| {
+                        let Some(v) = view else {
+                            ui.label(RichText::new("No session. Connect to a TaskMonitor device or pick a saved session.").color(color::dim()));
+                            return;
+                        };
+                        if let Some((_, _, count)) = &saved {
+                            widgets::mode_icon(ui, widgets::Mode::Saved);
+                            ui.label(RichText::new(&v.device).strong().color(color::title()));
+                            ui.label(RichText::new(format!("session {}", widgets::fmt_session(&v.hash))).color(color::dim()));
+                            ui.label(RichText::new(format!("{} cores", v.core_count)).color(color::dim()));
+                            ui.label(RichText::new(format!("{count} samples")).color(color::dim()));
+                            pick_badge(ui, &mut clear_pick);
+                            return;
+                        }
+                        widgets::mode_icon(ui, widgets::Mode::Live);
+                        ui.label(RichText::new(&v.device).strong().color(color::title()));
+                        ui.label(RichText::new(format!("session {}", widgets::fmt_session(&v.hash))).color(color::dim()));
+                        ui.label(RichText::new(format!("{} cores", v.core_count)).color(color::dim()));
+                        if !v.libtkm_version.is_empty() {
+                            let ok = v.libtkm_version == SCHEMA_VERSION;
+                            let txt = format!("libtkm {}", v.libtkm_version);
+                            if ok {
+                                ui.label(RichText::new(txt).color(color::dim()));
+                            } else {
+                                ui.label(RichText::new(format!("! {txt}")).color(color::yellow()))
+                                    .on_hover_text(format!("This viewer was built against LibTaskMonitor {SCHEMA_VERSION} schemas"));
                             }
-                            for r in self.vs.sessions.rows.iter().rev() {
-                                let sel = self.saved.as_ref().is_some_and(|s| s.row.id == r.id);
-                                let dur = if r.end > r.start { widgets::fmt_uptime(r.end - r.start) } else { "open".into() };
-                                if ui.selectable_label(sel, format!("{}  ({dur})", r.name)).clicked() && !sel {
-                                    open_row = Some(r.clone());
+                        }
+                        for l in v.lanes.iter().filter(|l| !l.sources.is_empty()) {
+                            let srcs: Vec<&str> = l.sources.iter().map(|s| s.as_str_name()).collect();
+                            ui.label(RichText::new(format!("{} {}", l.name, widgets::fmt_interval(l.interval))).color(color::accent_text()))
+                                .on_hover_text(srcs.join(", "));
+                        }
+                        if let Some(t) = model.last_times {
+                            let age = now_secs().saturating_sub(t.receive);
+                            ui.label(RichText::new(format!("{} samples, last {} s ago", model.samples, age)).color(color::dim()));
+                        }
+                        pick_badge(ui, &mut clear_pick);
+                    },
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if saved.is_some() {
+                        let tip = if to_live { "Back to the live session" } else { "Close the saved session" };
+                        if widgets::leave_saved_button(ui, to_live).on_hover_text(tip).clicked() {
+                            back_to_live = true;
+                        }
+                    }
+                    // With no live connection, any recorded session can be picked here.
+                    if !connected {
+                        egui::ComboBox::from_id_salt("session_pick")
+                            .selected_text(saved.as_ref().map(|s| s.1.clone()).unwrap_or_else(|| "Open a saved session…".into()))
+                            .width(PICKER_W)
+                            .show_ui(ui, |ui| {
+                                if self.vs.sessions.rows.is_empty() {
+                                    ui.label(RichText::new("No sessions in the database").color(color::dim()));
                                 }
-                            }
-                        });
-                    if let Loading::Running { what, .. } = &self.loading {
-                        ui.spinner();
+                                for r in self.vs.sessions.rows.iter().rev() {
+                                    let sel = saved.as_ref().is_some_and(|s| s.0 == r.id);
+                                    let dur = if r.end > r.start { widgets::fmt_uptime(r.end - r.start) } else { "open".into() };
+                                    if ui.selectable_label(sel, format!("{}  ({dur})", r.name)).clicked() && !sel {
+                                        open_row = Some(r.clone());
+                                    }
+                                }
+                            });
+                    }
+                    if let Some(what) = &loading {
                         ui.label(RichText::new(format!("loading {what}…")).color(color::dim()));
+                        ui.spinner();
                     }
-                }
-                let Some(v) = view else {
-                    ui.label(RichText::new("No session. Connect to a TaskMonitor device or pick a saved session.").color(color::dim()));
-                    return;
-                };
-                if let Some(sv) = &self.saved {
-                    widgets::mode_icon(ui, widgets::Mode::Saved);
-                    let label = if self.live_session.is_some() { "Back to live" } else { "Close" };
-                    if ui.small_button(label).clicked() {
-                        back_to_live = true;
-                    }
-                    ui.label(RichText::new(&v.device).strong().color(color::title()));
-                    ui.label(RichText::new(format!("session {}", widgets::fmt_session(&v.hash))).color(color::dim()));
-                    ui.label(RichText::new(format!("{} cores", v.core_count)).color(color::dim()));
-                    ui.label(RichText::new(format!("{} samples", sv.sample_count())).color(color::dim()));
-                    pick_badge(ui, &mut clear_pick);
-                    return;
-                }
-                widgets::mode_icon(ui, widgets::Mode::Live);
-                ui.label(RichText::new(&v.device).strong().color(color::title()));
-                ui.label(RichText::new(format!("session {}", widgets::fmt_session(&v.hash))).color(color::dim()));
-                ui.label(RichText::new(format!("{} cores", v.core_count)).color(color::dim()));
-                if !v.libtkm_version.is_empty() {
-                    let ok = v.libtkm_version == SCHEMA_VERSION;
-                    let txt = format!("libtkm {}", v.libtkm_version);
-                    if ok {
-                        ui.label(RichText::new(txt).color(color::dim()));
-                    } else {
-                        ui.label(RichText::new(format!("! {txt}")).color(color::yellow()))
-                            .on_hover_text(format!("This viewer was built against LibTaskMonitor {SCHEMA_VERSION} schemas"));
-                    }
-                }
-                for l in v.lanes.iter().filter(|l| !l.sources.is_empty()) {
-                    let srcs: Vec<&str> = l.sources.iter().map(|s| s.as_str_name()).collect();
-                    ui.label(RichText::new(format!("{} {}", l.name, widgets::fmt_interval(l.interval))).color(color::accent_text()))
-                        .on_hover_text(srcs.join(", "));
-                }
-                if let Some(t) = model.last_times {
-                    let age = now_secs().saturating_sub(t.receive);
-                    ui.label(RichText::new(format!("{} samples, last {} s ago", model.samples, age)).color(color::dim()));
-                }
-                pick_badge(ui, &mut clear_pick);
+                });
             });
         }
         if clear_pick {
