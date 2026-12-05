@@ -143,7 +143,7 @@ windows:
     - Copy-Item target\release\tkmviewer.exe, COPYING, README.md -Destination "dist\$name"
     - Compress-Archive -Path "dist\$name" -DestinationPath "dist\$name.zip"
     - Remove-Item -Recurse "dist\$name"
-    - curl.exe --fail-with-body --header "JOB-TOKEN: $env:CI_JOB_TOKEN" --upload-file "dist\$name.zip" "$env:PACKAGE_URL/$name.zip"
+    - 'curl.exe --fail-with-body --header "JOB-TOKEN: $env:CI_JOB_TOKEN" --upload-file "dist\$name.zip" "$env:PACKAGE_URL/$name.zip"'
   artifacts:
     paths: [dist/]
     expire_in: 1 week
