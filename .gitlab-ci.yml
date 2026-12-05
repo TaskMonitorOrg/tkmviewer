@@ -4,7 +4,8 @@
 #
 # - Merge requests and pushes to main: lint, test and build the docs on Linux.
 # - A tag vX.Y.Z[-pre] whose version matches Cargo.toml: the same checks, then
-#   the macOS app bundle, the Linux Flatpak and the Windows zip are built,
+#   the Linux Flatpak and the Windows zip (and, once enabled, the macOS app
+#   bundle) are built,
 #   uploaded to the project's generic package registry and attached to a
 #   GitLab release named after the tag.
 #
@@ -13,9 +14,12 @@
 #   inside the container, which needs the runner's privileged mode (the hosted
 #   Linux runners have it).
 # - Windows: saas-windows-medium-amd64 (all tiers, beta), PowerShell.
-# - macOS: saas-macos-medium-m1 needs a Premium or Ultimate plan. Set the CI/CD
-#   variable MACOS_RUNNER_TAG to the tag of a self-managed Mac runner (shell
-#   executor, Xcode command line tools) to build there instead.
+# - macOS: disabled until a Mac runner is available. GitLab's hosted macOS
+#   runners (saas-macos-medium-m1) need a Premium or Ultimate plan. To enable
+#   the job, set the CI/CD variable MACOS_RUNNER_TAG to the tag of a
+#   self-managed Mac runner (shell executor, Xcode command line tools), or to
+#   saas-macos-medium-m1 on a paid plan, and uncomment the macOS link in the
+#   release job.
 
 workflow:
   rules:
@@ -32,9 +36,6 @@ stages:
 
 variables:
   APP_ID: ro.tribootech.taskmonitor.viewer
-  # Tag of the runner for the macOS job; override in the project's CI/CD
-  # variables for a self-managed Mac.
-  MACOS_RUNNER_TAG: saas-macos-medium-m1
   # Generic package registry folder for this release, named after the tag.
   PACKAGE_URL: ${CI_API_V4_URL}/projects/${CI_PROJECT_ID}/packages/generic/tkmviewer/${CI_COMMIT_TAG}
   CARGO_TERM_COLOR: always
@@ -80,9 +81,11 @@ tag-version:
 # ----------------------------------------------------------------------------
 # build
 
+# Runs only when MACOS_RUNNER_TAG is set (see the top of this file).
 macos:
   stage: build
-  extends: .release-tag
+  rules:
+    - if: $CI_COMMIT_TAG && $MACOS_RUNNER_TAG
   tags: [$MACOS_RUNNER_TAG]
   image: macos-26-xcode-26
   variables:
@@ -152,7 +155,11 @@ release:
   stage: release
   extends: .release-tag
   image: registry.gitlab.com/gitlab-org/cli:latest
-  needs: [macos, flatpak, windows]
+  needs:
+    - job: macos
+      optional: true
+    - flatpak
+    - windows
   variables:
     # glab uses the job token for the Releases API.
     GLAB_ENABLE_CI_AUTOLOGIN: "true"
@@ -164,15 +171,14 @@ release:
     description: |
       TkmViewer $CI_COMMIT_TAG
 
-      - macOS (Apple silicon and Intel): unsigned app bundle. Unzip, then run
-        `xattr -dr com.apple.quarantine TkmViewer.app` before the first start.
       - Linux: Flatpak bundle. `flatpak install --user TkmViewer-$CI_COMMIT_TAG-linux-x86_64.flatpak`
       - Windows: portable zip with `tkmviewer.exe`.
     assets:
       links:
-        - name: TkmViewer-$CI_COMMIT_TAG-macos-universal.zip
-          url: $PACKAGE_URL/TkmViewer-$CI_COMMIT_TAG-macos-universal.zip
-          link_type: package
+        # With the macos job enabled:
+        # - name: TkmViewer-$CI_COMMIT_TAG-macos-universal.zip
+        #   url: $PACKAGE_URL/TkmViewer-$CI_COMMIT_TAG-macos-universal.zip
+        #   link_type: package
         - name: TkmViewer-$CI_COMMIT_TAG-linux-x86_64.flatpak
           url: $PACKAGE_URL/TkmViewer-$CI_COMMIT_TAG-linux-x86_64.flatpak
           link_type: package
