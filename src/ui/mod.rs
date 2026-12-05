@@ -25,6 +25,7 @@
 
 mod about;
 mod contexts;
+mod headerbar;
 mod io;
 mod memory;
 mod overview;
@@ -41,7 +42,7 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::sync::mpsc::{self, Receiver, Sender};
 
-use egui::{RichText, Ui};
+use egui::{Color32, RichText, Ui};
 
 use crate::client::{self, ClientConfig, ClientEvent, ClientHandle, DeviceTarget, LaneInfo};
 use crate::model::Model;
@@ -765,6 +766,11 @@ impl TkmApp {
         ui.horizontal(|ui| {
             // macOS: the traffic lights sit here, over the unified title bar.
             ui.add_space(platform::titlebar_inset());
+            // Linux header bar: window buttons GNOME puts on the left.
+            if platform::client_decorations() && !headerbar::layout().left.is_empty() {
+                headerbar::buttons(ui, &headerbar::layout().left);
+                ui.add_space(8.0);
+            }
             // With a unified title bar the window has no title, and the app
             // name would only push the tabs aside; elsewhere the OS title bar
             // already names the window.
@@ -783,6 +789,13 @@ impl TkmApp {
             // short time source names so nothing overlaps the tabs.
             let roomy = ui.available_width() > 620.0;
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                // Linux header bar: window buttons on the right, added from
+                // the edge inwards.
+                if platform::client_decorations() && !headerbar::layout().right.is_empty() {
+                    let right: Vec<_> = headerbar::layout().right.iter().rev().copied().collect();
+                    headerbar::buttons(ui, &right);
+                    ui.add_space(8.0);
+                }
                 if ui
                     .button(RichText::new("⚙").size(16.0))
                     .on_hover_text(if platform::OS == platform::Os::MacOs { "Settings (⌘,)" } else { "Settings (Ctrl+,)" })
@@ -1336,26 +1349,39 @@ impl eframe::App for TkmApp {
                 }
             }
 
-        egui::Panel::top("top").show(ui, |ui| {
-            if platform::OS == platform::Os::MacOs {
-                // With the title bar hidden, the top bar is where the window
-                // is dragged from (and double-clicked to zoom), as in Finder.
-                let bar = ui.interact(ui.max_rect(), ui.scope_id().with("titlebar"), egui::Sense::click_and_drag());
-                if bar.drag_started() {
-                    ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
+        let clear = |f: egui::Frame| if platform::client_decorations() { f.fill(Color32::TRANSPARENT) } else { f };
+        let style = ctx.global_style();
+        if platform::client_decorations() {
+            // Linux: a libadwaita-style header bar holds the toolbar and the
+            // window buttons; the session strip sits below it.
+            let slot = headerbar::begin(ui);
+            let frame = egui::Frame::side_top_panel(&style).fill(Color32::TRANSPARENT).inner_margin(egui::Margin::symmetric(8, 0));
+            let header = egui::Panel::top("top").frame(frame).exact_size(headerbar::HEIGHT).show_separator_line(false).show(ui, |ui| {
+                headerbar::drag_area(ui);
+                ui.add_space(((headerbar::HEIGHT - ui.spacing().interact_size.y) / 2.0).max(0.0));
+                self.top_bar(ui);
+            });
+            headerbar::finish(ui, slot, header.response.rect);
+            egui::Panel::top("strip").frame(clear(egui::Frame::side_top_panel(&style))).show(ui, |ui| {
+                ui.add_space(4.0);
+                self.session_strip(ui);
+                ui.add_space(2.0);
+            });
+        } else {
+            egui::Panel::top("top").show(ui, |ui| {
+                if platform::unified_titlebar() {
+                    // With the title bar hidden, the top bar is where the window
+                    // is dragged from (and double-clicked to zoom), as in Finder.
+                    headerbar::drag_area(ui);
                 }
-                if bar.double_clicked() {
-                    let max = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!max));
-                }
-            }
-            ui.add_space(if platform::OS == platform::Os::MacOs { 6.0 } else { 4.0 });
-            self.top_bar(ui);
-            ui.add_space(2.0);
-            self.session_strip(ui);
-            ui.add_space(2.0);
-        });
-        egui::Panel::bottom("status").show(ui, |ui| self.status_bar(ui));
+                ui.add_space(if platform::OS == platform::Os::MacOs { 6.0 } else { 4.0 });
+                self.top_bar(ui);
+                ui.add_space(2.0);
+                self.session_strip(ui);
+                ui.add_space(2.0);
+            });
+        }
+        egui::Panel::bottom("status").frame(clear(egui::Frame::side_top_panel(&style))).show(ui, |ui| self.status_bar(ui));
 
         if let Some(s) = &mut self.saved {
             s.update(self.settings.window_secs, &ctx);
@@ -1371,7 +1397,7 @@ impl eframe::App for TkmApp {
         self.check_pick(&win);
         win.mark = self.inspect.as_ref().map(|i| i.x);
         let tab = self.settings.tab;
-        egui::CentralPanel::default().show(ui, |ui| {
+        egui::CentralPanel::default().frame(clear(egui::Frame::central_panel(&style))).show(ui, |ui| {
             let v = match &self.saved {
                 Some(s) => View { now: &s.now, hist: &s.hist, win },
                 None => View { now: &self.live, hist: &self.live, win },
@@ -1396,9 +1422,22 @@ impl eframe::App for TkmApp {
         self.settings_window(&ctx);
         self.sessions_window(&ctx);
         self.about_window(&ctx);
+        if platform::client_decorations() {
+            headerbar::resize_edges(&ctx);
+        }
 
         // Keep "last sample N s ago" fresh without busy repainting.
         ctx.request_repaint_after(std::time::Duration::from_secs(1));
+    }
+
+    /// Transparent behind the rounded corners of the Linux header bar
+    /// window; eframe's default elsewhere.
+    fn clear_color(&self, visuals: &egui::Visuals) -> [f32; 4] {
+        if platform::client_decorations() {
+            [0.0; 4]
+        } else {
+            visuals.panel_fill.to_normalized_gamma_f32()
+        }
     }
 
     /// Stores [`Settings`]; eframe calls this periodically and at exit.

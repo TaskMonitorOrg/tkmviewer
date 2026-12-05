@@ -52,16 +52,37 @@ pub const OS: Os = if cfg!(target_os = "macos") {
     Os::Linux
 };
 
+/// True where the app draws its own window decorations: a libadwaita-style
+/// header bar on Linux ([`crate::ui::headerbar`]). TKMVIEWER_HEADERBAR=0
+/// gives the window manager's title bar back; =1 turns it on elsewhere too
+/// (screenshots, testing).
+pub fn client_decorations() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| match std::env::var("TKMVIEWER_HEADERBAR").as_deref() {
+        Ok("0") => false,
+        Ok("1") => true,
+        _ => OS == Os::Linux,
+    })
+}
+
+/// True for the macOS unified title bar, where the traffic lights sit on
+/// top of the app's top bar.
+fn macos_titlebar() -> bool {
+    OS == Os::MacOs && !client_decorations()
+}
+
 /// Width kept free at the left of the top bar for the macOS traffic lights,
 /// which sit on top of the content (unified title bar).
 pub fn titlebar_inset() -> f32 {
-    if OS == Os::MacOs { 72.0 } else { 0.0 }
+    if macos_titlebar() { 72.0 } else { 0.0 }
 }
 
-/// True where the app draws into the title bar (macOS). The window title is
-/// hidden there, so the app name label in the top bar is left out too.
+/// True where the app draws into the title bar: the macOS unified title bar
+/// or the Linux header bar. The window title is not shown there, so the app
+/// name label in the top bar is left out too, and the top bar moves the
+/// window.
 pub fn unified_titlebar() -> bool {
-    OS == Os::MacOs
+    OS == Os::MacOs || client_decorations()
 }
 
 /// eframe options for the host platform.
@@ -72,7 +93,10 @@ pub fn native_options() -> eframe::NativeOptions {
         .with_icon(Arc::new(icon()))
         .with_inner_size([1360.0, 880.0])
         .with_min_inner_size([900.0, 600.0]);
-    if unified_titlebar() {
+    if client_decorations() {
+        // The app draws the header bar, rounded corners and border itself.
+        viewport = viewport.with_decorations(false).with_transparent(true);
+    } else if macos_titlebar() {
         // Unified title bar like Finder or Activity Monitor: the tab bar sits
         // in the title bar area next to the traffic lights.
         viewport = viewport

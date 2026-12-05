@@ -80,7 +80,14 @@ X11):
 - Platform surface colors, corner radii and text sizes after AppKit, WinUI 3
   and libadwaita.
 - macOS: unified title bar; the tabs sit next to the traffic lights and the bar
-  drags the window. Windows and Linux keep their native title bars.
+  drags the window.
+- Linux: a libadwaita-style header bar instead of the window manager's title
+  bar. It holds the tabs and toolbar with the window buttons, drags the window,
+  maximizes on double-click, and the window resizes from its edges. The
+  buttons follow GNOME's `button-layout` setting. `TKMVIEWER_HEADERBAR=0`
+  brings back the window manager's title bar. Rounded corners need a
+  compositor; plain X11 shows them square-cut on black.
+- Windows keeps its native title bar.
 - Rendering through wgpu (Metal, Direct3D 12 or Vulkan). Window size and
   position are restored on the next start.
 - The application id is `ro.tribootech.taskmonitor.viewer`: the Flatpak id,
