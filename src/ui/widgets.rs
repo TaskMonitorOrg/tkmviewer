@@ -216,7 +216,8 @@ impl<'a> Series<'a> {
 
 pub fn fmt_axis_time(src: TimeSource, secs: f64) -> String {
     match src {
-        TimeSource::Monotonic => fmt_uptime(secs.max(0.0) as u64),
+        // The device's raw CLOCK_MONOTONIC seconds, as stored in the samples.
+        TimeSource::Monotonic => format!("{}", secs.max(0.0).round() as u64),
         _ => chrono::DateTime::from_timestamp(secs as i64, 0)
             .map(|d| d.with_timezone(&chrono::Local).format("%H:%M:%S").to_string())
             .unwrap_or_default(),

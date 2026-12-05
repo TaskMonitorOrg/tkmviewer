@@ -185,6 +185,12 @@ impl TkmApp {
             tour: snapshot::Tour::from_env(),
         };
         app.vs.sessions.dirty = true;
+        // Developer aid for the screenshot tour: force the chart clock.
+        if let Ok(v) = std::env::var("TKMVIEWER_SNAPSHOT_TIME")
+            && let Some(src) = TimeSource::ALL.into_iter().find(|s| s.column().to_lowercase().starts_with(&v.to_lowercase()))
+        {
+            app.settings.time_source = src;
+        }
         // Developer aid for the screenshot tour: open a saved session by id,
         // optionally with the cursor N seconds after its start.
         if let Some(id) = std::env::var("TKMVIEWER_SNAPSHOT_SESSION").ok().and_then(|v| v.parse::<i64>().ok()) {
@@ -384,7 +390,7 @@ impl TkmApp {
     /// Chart windows: (interval window, CPU/memory window).
     fn windows(&self) -> (PlotWindow, PlotWindow) {
         if let Some(s) = &self.saved {
-            let w = s.window(self.settings.window_secs);
+            let w = s.window(self.settings.window_secs, self.settings.time_source);
             return (w, w);
         }
         let m = &self.live;
@@ -442,19 +448,17 @@ impl TkmApp {
                     .response
                     .on_hover_text(hint);
                 ui.label(RichText::new(if self.saved.is_some() { "Interval" } else { "Window" }).color(color::dim()));
-                if self.saved.is_some() {
-                    ui.label(RichText::new(TimeSource::System.label()).color(color::dim()))
-                        .on_hover_text("Saved sessions are browsed on the device's SystemTime");
-                } else {
-                    egui::ComboBox::from_id_salt("timesrc")
-                        .selected_text(self.settings.time_source.label())
-                        .width(120.0)
-                        .show_ui(ui, |ui| {
-                            for s in TimeSource::ALL {
-                                ui.selectable_value(&mut self.settings.time_source, s, s.label());
-                            }
-                        });
-                }
+                egui::ComboBox::from_id_salt("timesrc")
+                    .selected_text(self.settings.time_source.label())
+                    .width(120.0)
+                    .show_ui(ui, |ui| {
+                        for s in TimeSource::ALL {
+                            ui.selectable_value(&mut self.settings.time_source, s, s.label());
+                        }
+                    })
+                    .response
+                    .on_hover_text("Clock for the chart time axis. Monotonic shows the device's raw CLOCK_MONOTONIC seconds.");
+                ui.label(RichText::new("Time source").color(color::dim()));
             });
         });
     }

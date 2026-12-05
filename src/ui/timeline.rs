@@ -84,12 +84,18 @@ impl Saved {
         self.samples.len()
     }
 
-    pub fn window(&self, interval: u64) -> PlotWindow {
-        let from = self.cursor as f64;
+    /// Chart window on `src`: the cursor is a SystemTime, so for the other
+    /// clocks it maps through the sample at (or just after) the cursor.
+    pub fn window(&self, interval: u64, src: TimeSource) -> PlotWindow {
+        let at = |t: u64| {
+            let i = upper(&self.samples, t).saturating_sub(1);
+            self.samples.get(i).map(|s| s.times.get(src) as f64 + (t as f64 - s.times.system as f64))
+        };
+        let from = at(self.cursor).unwrap_or(self.cursor as f64);
         // An interval longer than the rest of the session stops at its end.
-        let end = self.end as f64;
+        let end = self.samples.last().map(|s| s.times.get(src) as f64).unwrap_or(from);
         let to = if interval == 0 { end } else { (from + interval as f64).min(end) };
-        PlotWindow { src: TimeSource::System, from, to: to.max(from + 10.0) }
+        PlotWindow { src, from, to: to.max(from + 10.0) }
     }
 
     /// Keeps `now` and `hist` in step with the cursor and interval.
