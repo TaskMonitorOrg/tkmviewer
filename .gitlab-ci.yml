@@ -1,0 +1,181 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# CI for TkmViewer (see README.md, "Releases").
+#
+# - Merge requests and pushes to main: lint, test and build the docs on Linux.
+# - A tag vX.Y.Z[-pre] whose version matches Cargo.toml: the same checks, then
+#   the macOS app bundle, the Linux Flatpak and the Windows zip are built,
+#   uploaded to the project's generic package registry and attached to a
+#   GitLab release named after the tag.
+#
+# Runners (GitLab.com hosted):
+# - Linux jobs: the default Docker runners. The Flatpak job runs bubblewrap
+#   inside the container, which needs the runner's privileged mode (the hosted
+#   Linux runners have it).
+# - Windows: saas-windows-medium-amd64 (all tiers, beta), PowerShell.
+# - macOS: saas-macos-medium-m1 needs a Premium or Ultimate plan. Set the CI/CD
+#   variable MACOS_RUNNER_TAG to the tag of a self-managed Mac runner (shell
+#   executor, Xcode command line tools) to build there instead.
+
+workflow:
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - if: $CI_COMMIT_BRANCH && $CI_OPEN_MERGE_REQUESTS
+      when: never
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+    - if: $CI_COMMIT_TAG =~ /^v\d+\.\d+\.\d+(-[0-9A-Za-z.]+)?$/
+
+stages:
+  - check
+  - build
+  - release
+
+variables:
+  APP_ID: ro.tribootech.taskmonitor.viewer
+  # Tag of the runner for the macOS job; override in the project's CI/CD
+  # variables for a self-managed Mac.
+  MACOS_RUNNER_TAG: saas-macos-medium-m1
+  # Generic package registry folder for this release, named after the tag.
+  PACKAGE_URL: ${CI_API_V4_URL}/projects/${CI_PROJECT_ID}/packages/generic/tkmviewer/${CI_COMMIT_TAG}
+  CARGO_TERM_COLOR: always
+
+# Jobs that only run for release tags.
+.release-tag:
+  rules:
+    - if: $CI_COMMIT_TAG
+
+# ----------------------------------------------------------------------------
+# check
+
+lint-test:
+  stage: check
+  image: rust:1-bookworm
+  variables:
+    CARGO_HOME: ${CI_PROJECT_DIR}/.cargo
+  cache:
+    key:
+      files: [Cargo.lock]
+    paths: [.cargo/registry, target]
+  before_script:
+    - rustup component add clippy
+  script:
+    - cargo clippy --release --all-targets --locked -- -D warnings
+    - cargo test --release --locked
+    - RUSTDOCFLAGS="-D warnings" cargo doc --document-private-items --no-deps --locked
+
+# The tag must name the version in Cargo.toml, so the binaries, the macOS
+# Info.plist and the release agree.
+tag-version:
+  stage: check
+  image: alpine:3
+  extends: .release-tag
+  script:
+    - version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)
+    - |
+      if [ "v$version" != "$CI_COMMIT_TAG" ]; then
+        echo "tag $CI_COMMIT_TAG does not match Cargo.toml version $version"
+        exit 1
+      fi
+
+# ----------------------------------------------------------------------------
+# build
+
+macos:
+  stage: build
+  extends: .release-tag
+  tags: [$MACOS_RUNNER_TAG]
+  image: macos-26-xcode-26
+  variables:
+    HOMEBREW_NO_AUTO_UPDATE: "1"
+  script:
+    - |
+      if ! command -v rustup >/dev/null; then
+        curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
+      fi
+    - . "$HOME/.cargo/env"
+    - rustup target add aarch64-apple-darwin x86_64-apple-darwin
+    - packaging/macos/build-app.sh --universal
+    - mkdir -p dist
+    # ditto keeps the bundle's symlinks and extended attributes.
+    - ditto -c -k --keepParent target/macos/TkmViewer.app "dist/TkmViewer-${CI_COMMIT_TAG}-macos-universal.zip"
+    - 'curl --fail-with-body --header "JOB-TOKEN: $CI_JOB_TOKEN" --upload-file "dist/TkmViewer-${CI_COMMIT_TAG}-macos-universal.zip" "$PACKAGE_URL/TkmViewer-${CI_COMMIT_TAG}-macos-universal.zip"'
+  artifacts:
+    paths: [dist/]
+    expire_in: 1 week
+
+flatpak:
+  stage: build
+  extends: .release-tag
+  image: ghcr.io/flathub-infra/flatpak-github-actions:freedesktop-25.08
+  script:
+    # Lists every crate of Cargo.lock as a source for the offline build.
+    - dnf install -y python3-aiohttp python3-tomlkit
+    - curl -sSfL -o /tmp/flatpak-cargo-generator.py https://raw.githubusercontent.com/flatpak/flatpak-builder-tools/master/cargo/flatpak-cargo-generator.py
+    - python3 /tmp/flatpak-cargo-generator.py Cargo.lock -o packaging/linux/generated-cargo-sources.json
+    - flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+    # rofiles-fuse needs FUSE, which containers lack.
+    - flatpak-builder --user --install-deps-from=flathub --disable-rofiles-fuse --force-clean
+        --state-dir=target/flatpak-builder --repo=target/flatpak-repo
+        target/flatpak-build packaging/linux/${APP_ID}.yml
+    - mkdir -p dist
+    - flatpak build-bundle --runtime-repo=https://dl.flathub.org/repo/flathub.flatpakrepo
+        target/flatpak-repo "dist/TkmViewer-${CI_COMMIT_TAG}-linux-x86_64.flatpak" ${APP_ID}
+    - 'curl --fail-with-body --header "JOB-TOKEN: $CI_JOB_TOKEN" --upload-file "dist/TkmViewer-${CI_COMMIT_TAG}-linux-x86_64.flatpak" "$PACKAGE_URL/TkmViewer-${CI_COMMIT_TAG}-linux-x86_64.flatpak"'
+  artifacts:
+    paths: [dist/]
+    expire_in: 1 week
+
+windows:
+  stage: build
+  extends: .release-tag
+  tags: [saas-windows-medium-amd64]
+  script:
+    # MSVC toolchain; the image has the Visual Studio Build Tools.
+    - Invoke-WebRequest -Uri https://win.rustup.rs/x86_64 -OutFile rustup-init.exe
+    - .\rustup-init.exe -y --profile minimal --default-toolchain stable
+    - $env:Path = "$env:USERPROFILE\.cargo\bin;$env:Path"
+    - cargo build --release --locked
+    - $name = "TkmViewer-$env:CI_COMMIT_TAG-windows-x86_64"
+    - New-Item -ItemType Directory -Force -Path "dist\$name" | Out-Null
+    - Copy-Item target\release\tkmviewer.exe, COPYING, README.md -Destination "dist\$name"
+    - Compress-Archive -Path "dist\$name" -DestinationPath "dist\$name.zip"
+    - Remove-Item -Recurse "dist\$name"
+    - curl.exe --fail-with-body --header "JOB-TOKEN: $env:CI_JOB_TOKEN" --upload-file "dist\$name.zip" "$env:PACKAGE_URL/$name.zip"
+  artifacts:
+    paths: [dist/]
+    expire_in: 1 week
+
+# ----------------------------------------------------------------------------
+# release
+
+release:
+  stage: release
+  extends: .release-tag
+  image: registry.gitlab.com/gitlab-org/cli:latest
+  needs: [macos, flatpak, windows]
+  variables:
+    # glab uses the job token for the Releases API.
+    GLAB_ENABLE_CI_AUTOLOGIN: "true"
+  script:
+    - echo "Releasing $CI_COMMIT_TAG"
+  release:
+    tag_name: $CI_COMMIT_TAG
+    name: TkmViewer $CI_COMMIT_TAG
+    description: |
+      TkmViewer $CI_COMMIT_TAG
+
+      - macOS (Apple silicon and Intel): unsigned app bundle. Unzip, then run
+        `xattr -dr com.apple.quarantine TkmViewer.app` before the first start.
+      - Linux: Flatpak bundle. `flatpak install --user TkmViewer-$CI_COMMIT_TAG-linux-x86_64.flatpak`
+      - Windows: portable zip with `tkmviewer.exe`.
+    assets:
+      links:
+        - name: TkmViewer-$CI_COMMIT_TAG-macos-universal.zip
+          url: $PACKAGE_URL/TkmViewer-$CI_COMMIT_TAG-macos-universal.zip
+          link_type: package
+        - name: TkmViewer-$CI_COMMIT_TAG-linux-x86_64.flatpak
+          url: $PACKAGE_URL/TkmViewer-$CI_COMMIT_TAG-linux-x86_64.flatpak
+          link_type: package
+        - name: TkmViewer-$CI_COMMIT_TAG-windows-x86_64.zip
+          url: $PACKAGE_URL/TkmViewer-$CI_COMMIT_TAG-windows-x86_64.zip
+          link_type: package

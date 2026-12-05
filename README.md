@@ -283,6 +283,51 @@ uses Direct3D 12. It needs no installer:
 A plain exe or MSI is not sandboxed on Windows; the app runs with the
 user's rights.
 
+## Releases
+
+`.gitlab-ci.yml` runs on GitLab.com:
+
+- **Merge requests and pushes to main:** `cargo clippy` (warnings are errors),
+  the tests and the API docs, on Linux.
+- **Version tags** (`v` + the version in `Cargo.toml`, such as `v2.0.0-alpha.1`):
+  the same checks, then three builds in parallel:
+
+  | Job | Runner | Output |
+  | --- | --- | --- |
+  | `macos` | `saas-macos-medium-m1` | `TkmViewer-<tag>-macos-universal.zip` (unsigned `TkmViewer.app`, Apple silicon and Intel) |
+  | `flatpak` | Linux, privileged Docker | `TkmViewer-<tag>-linux-x86_64.flatpak` |
+  | `windows` | `saas-windows-medium-amd64` | `TkmViewer-<tag>-windows-x86_64.zip` (`tkmviewer.exe`, COPYING, README.md) |
+
+  Each file goes to the project's generic package registry under
+  `tkmviewer/<tag>`, and the `release` job creates a GitLab release for the
+  tag that links to them.
+
+To make a release, set `version` in `Cargo.toml`, commit, then tag and push:
+
+```bash
+git tag -a v2.0.0 -m "TkmViewer 2.0.0"
+git push origin v2.0.0
+```
+
+A tag that does not match `Cargo.toml` fails the `tag-version` job and
+builds nothing.
+
+GitLab's hosted macOS runners need a Premium or Ultimate plan. Without one,
+register a GitLab Runner with the shell executor on a Mac with the Xcode
+command line tools, give it a tag, and set the project's CI/CD variable
+`MACOS_RUNNER_TAG` to that tag. The job installs Rust with rustup if needed.
+
+The macOS bundle is unsigned. After downloading, clear the quarantine flag
+before the first start, or macOS reports the app as damaged:
+
+```bash
+xattr -dr com.apple.quarantine TkmViewer.app
+```
+
+To ship it signed and notarized instead, see "macOS: app bundle", Signing;
+the signing certificate and notary credentials would go in protected CI/CD
+variables.
+
 ## Layout
 
 | Module | Job |
