@@ -9,11 +9,12 @@
 
 use egui::{RichText, Ui};
 
-use super::widgets::{self as w, FILL, Series, View, color, panel_h, time_plot};
+use super::widgets::{self as w, FILL, Series, View, color, panel, panel_h, time_plot};
 use crate::model::{VM_FIELDS, vm_values};
 
-/// Draws the Memory tab: breakdown and paging charts, then the meminfo,
-/// vmstat and buddyinfo tables.
+/// Draws the Memory tab: breakdown and paging charts, the meminfo and
+/// vmstat tables side by side, and the buddyinfo table across the full
+/// width below them.
 ///
 /// # Arguments
 /// * `ui` - The central panel.
@@ -62,9 +63,12 @@ pub fn show(ui: &mut Ui, v: &View) {
             });
         });
         ui.add_space(6.0);
-        // Tall enough for every /proc/meminfo line; the vmstat list scrolls.
-        let table_row = ui.available_height().max(500.0);
-        ui.columns(3, |c| {
+        // The buddyinfo table below keeps all its rows (title, header and
+        // a row per zone); meminfo and vmstat share what is left, at least
+        // 260 pt, and scroll inside it.
+        let buddy_h = 18.0 + 24.0 + 26.0 + 24.0 * m.buddy.len().max(1) as f32;
+        let table_row = (ui.available_height() - 6.0 - buddy_h).max(260.0);
+        ui.columns(2, |c| {
             panel_h(&mut c[0], "/proc/meminfo", table_row, |ui| {
                 let Some(mem) = &m.mem else {
                     ui.label(RichText::new("No data").color(color::dim()));
@@ -90,7 +94,8 @@ pub fn show(ui: &mut Ui, v: &View) {
                     ("Available %", format!("{}%", mem.mem_percent)),
                     ("Swap free %", format!("{}%", mem.swap_percent)),
                 ];
-                w::stretch_table(ui, "meminfo", &["Field", "Value"], 2, rows.len(), None, |ui, r, c| {
+                let h = ui.available_height() - 22.0;
+                w::stretch_table(ui, "meminfo", &["Field", "Value"], 2, rows.len(), Some(h), |ui, r, c| {
                     if c == 0 {
                         ui.label(RichText::new(rows[r].0).color(color::dim()));
                     } else {
@@ -116,23 +121,25 @@ pub fn show(ui: &mut Ui, v: &View) {
                     };
                 });
             });
-            panel_h(&mut c[2], "/proc/buddyinfo (free blocks per order)", table_row, |ui| {
-                if m.buddy.is_empty() {
-                    ui.label(RichText::new("No data").color(color::dim()));
-                    return;
-                }
-                let orders = m.buddy.iter().map(|b| b.data.split_whitespace().count()).max().unwrap_or(0);
-                let order_names: Vec<String> = (0..orders).map(|o| o.to_string()).collect();
-                let headers: Vec<&str> = ["Node", "Zone"].into_iter().chain(order_names.iter().map(String::as_str)).collect();
-                w::stretch_table(ui, "buddy", &headers, orders + 2, m.buddy.len(), None, |ui, r, c| {
-                    let b = &m.buddy[r];
-                    let t = match c {
-                        0 => b.name.as_str(),
-                        1 => b.zone.as_str(),
-                        n => b.data.split_whitespace().nth(n - 2).unwrap_or(""),
-                    };
-                    ui.label(RichText::new(t).monospace());
-                });
+        });
+        ui.add_space(6.0);
+        // Full width: one column per allocation order, "Node" takes the spare width.
+        panel(ui, "/proc/buddyinfo (free blocks per order)", |ui| {
+            if m.buddy.is_empty() {
+                ui.label(RichText::new("No data").color(color::dim()));
+                return;
+            }
+            let orders = m.buddy.iter().map(|b| b.data.split_whitespace().count()).max().unwrap_or(0);
+            let order_names: Vec<String> = (0..orders).map(|o| o.to_string()).collect();
+            let headers: Vec<&str> = ["Node", "Zone"].into_iter().chain(order_names.iter().map(String::as_str)).collect();
+            w::stretch_table(ui, "buddy", &headers, orders + 2, m.buddy.len(), None, |ui, r, c| {
+                let b = &m.buddy[r];
+                let t = match c {
+                    0 => b.name.as_str(),
+                    1 => b.zone.as_str(),
+                    n => b.data.split_whitespace().nth(n - 2).unwrap_or(""),
+                };
+                ui.label(RichText::new(t).monospace());
             });
         });
     });
