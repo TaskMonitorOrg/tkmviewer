@@ -193,7 +193,7 @@ fn fmt_time(secs: u64) -> String {
 pub fn strip(ui: &mut Ui, s: &mut Saved, interval: u64) {
     let step = if interval == 0 { 60 } else { interval };
     ui.horizontal(|ui| {
-        ui.label(RichText::new("Timeline").strong().color(color::TITLE));
+        ui.label(RichText::new("Timeline").strong().color(color::title()));
         if ui.small_button("|<").on_hover_text("Session start").clicked() {
             s.set_cursor(s.start);
         }
@@ -206,21 +206,21 @@ pub fn strip(ui: &mut Ui, s: &mut Saved, interval: u64) {
         if ui.small_button(">|").on_hover_text("Last interval of the session").clicked() {
             s.set_cursor(s.end.saturating_sub(step));
         }
-        ui.label(RichText::new(fmt_time(s.cursor)).monospace().strong().color(color::ACCENT));
+        ui.label(RichText::new(fmt_time(s.cursor)).monospace().strong().color(color::accent_text()));
         let label = WINDOWS.iter().find(|w| w.0 == interval).map(|w| w.1).unwrap_or("?");
         let span = if interval == 0 {
             format!("charts: to session end ({})", w::fmt_uptime(s.end.saturating_sub(s.cursor)))
         } else {
             format!("charts: next {label}")
         };
-        ui.label(RichText::new(span).color(color::DIM));
+        ui.label(RichText::new(span).color(color::dim()));
         ui.label(
             RichText::new(format!(
                 "at +{} of {}",
                 w::fmt_uptime(s.cursor - s.start),
                 w::fmt_uptime(s.end - s.start)
             ))
-            .color(color::DIM),
+            .color(color::dim()),
         );
         if s.is_building() {
             ui.spinner();
@@ -252,17 +252,17 @@ pub fn strip(ui: &mut Ui, s: &mut Saved, interval: u64) {
             pui.set_plot_bounds_y(0.0..=100.0);
             pui.span(
                 Span::new("interval", s.cursor as f64..=sel_to)
-                    .fill(color::ACCENT.gamma_multiply(0.18))
+                    .fill(color::accent_text().gamma_multiply(0.18))
                     .border_width(0.0),
             );
             pui.line(
                 Line::new("cpu total", PlotPoints::from(s.timeline.clone()))
-                    .color(color::CYAN)
+                    .color(color::cyan())
                     .width(1.2)
                     .fill(0.0)
                     .fill_alpha(0.2),
             );
-            pui.vline(VLine::new("cursor", s.cursor as f64).color(color::YELLOW).width(2.0));
+            pui.vline(VLine::new("cursor", s.cursor as f64).color(color::yellow()).width(2.0));
             pui.pointer_coordinate()
         });
     let r = &resp.response;

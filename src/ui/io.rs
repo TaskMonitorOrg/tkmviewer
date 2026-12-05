@@ -22,15 +22,15 @@ pub fn show(ui: &mut Ui, v: &View) {
                 let s = top
                     .iter()
                     .enumerate()
-                    .map(|(i, (n, _))| Series::new(n.as_str(), color::SERIES[i % 8], hdisk(n, |d| &d.busy)))
+                    .map(|(i, (n, _))| Series::new(n.as_str(), color::series(i), hdisk(n, |d| &d.busy)))
                     .collect();
                 time_plot(ui, "disk_busy", 200.0, win, Some(100.0), "%", s);
             });
             panel(&mut c[1], "Disk operations per second (reads + writes)", |ui| {
                 let mut s = Vec::new();
                 for (i, (n, _)) in top.iter().enumerate() {
-                    s.push(Series::new(n.as_str(), color::SERIES[i % 8], hdisk(n, |d| &d.reads)));
-                    let mut wr = Series::new(n.as_str(), color::SERIES[i % 8], hdisk(n, |d| &d.writes));
+                    s.push(Series::new(n.as_str(), color::series(i), hdisk(n, |d| &d.reads)));
+                    let mut wr = Series::new(n.as_str(), color::series(i), hdisk(n, |d| &d.writes));
                     wr.fill = true;
                     s.push(wr);
                 }
@@ -40,12 +40,12 @@ pub fn show(ui: &mut Ui, v: &View) {
         ui.add_space(6.0);
         panel(ui, "Block devices", |ui| {
             if disks.is_empty() {
-                ui.label(RichText::new("No disk statistics yet.").color(color::DIM));
+                ui.label(RichText::new("No disk statistics yet.").color(color::dim()));
                 return;
             }
             egui::Grid::new("disks").num_columns(10).striped(true).spacing([18.0, 3.0]).show(ui, |ui| {
                 for h in ["Device", "Major:Minor", "Busy", "Reads/s", "Writes/s", "In flight", "Reads", "Writes", "Read ms", "Write ms"] {
-                    ui.label(RichText::new(h).strong().color(color::DIM));
+                    ui.label(RichText::new(h).strong().color(color::dim()));
                 }
                 ui.end_row();
                 let mut by_name: Vec<_> = m.disks.iter().collect();
@@ -53,7 +53,7 @@ pub fn show(ui: &mut Ui, v: &View) {
                 for (name, d) in by_name {
                     let e = &d.latest;
                     ui.label(RichText::new(name).monospace());
-                    ui.label(RichText::new(format!("{}:{}", e.node_major, e.node_minor)).monospace().color(color::DIM));
+                    ui.label(RichText::new(format!("{}:{}", e.node_major, e.node_minor)).monospace().color(color::dim()));
                     ui.horizontal(|ui| {
                         w::bar(ui, 60.0, 8.0, d.busy_pct);
                         ui.label(RichText::new(format!("{:.0}%", d.busy_pct)).monospace());
@@ -72,19 +72,19 @@ pub fn show(ui: &mut Ui, v: &View) {
         ui.add_space(6.0);
         panel(ui, "Wireless", |ui| {
             if m.wlan.is_empty() {
-                ui.label(RichText::new("No wireless interfaces reported.").color(color::DIM));
+                ui.label(RichText::new("No wireless interfaces reported.").color(color::dim()));
                 return;
             }
             let s = hm
                 .wlan
                 .iter()
                 .enumerate()
-                .map(|(i, (n, st))| Series::new(n.as_str(), color::SERIES[i % 8], st.link.points_in(win.src, win.from, win.to)))
+                .map(|(i, (n, st))| Series::new(n.as_str(), color::series(i), st.link.points_in(win.src, win.from, win.to)))
                 .collect();
             time_plot(ui, "wlan_link", 160.0, win, None, "", s);
             egui::Grid::new("wlan").num_columns(11).striped(true).spacing([16.0, 3.0]).show(ui, |ui| {
                 for h in ["Interface", "Status", "Link", "Level", "Noise", "nwid", "crypt", "frag", "retry", "misc", "beacon"] {
-                    ui.label(RichText::new(h).strong().color(color::DIM));
+                    ui.label(RichText::new(h).strong().color(color::dim()));
                 }
                 ui.end_row();
                 for (name, st) in &m.wlan {

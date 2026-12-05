@@ -6,34 +6,127 @@ use egui_plot::{Corner, GridMark, HoverPosition, Legend, Line, Plot, PlotPoints}
 
 use crate::sample::TimeSource;
 
+/// Palette for the current theme. Colors are functions because the app
+/// follows the OS light/dark setting, which can change while it runs; the
+/// accent comes from the OS too (see `platform::accent`).
 pub mod color {
-    use egui::Color32;
-    pub const ACCENT: Color32 = Color32::from_rgb(0x5f, 0xd7, 0xff);
-    pub const TITLE: Color32 = Color32::from_rgb(0xee, 0xee, 0xee);
-    pub const DIM: Color32 = Color32::from_rgb(0x8a, 0x8f, 0x98);
-    pub const BOX: Color32 = Color32::from_rgb(0x3a, 0x40, 0x4a);
-    pub const PANEL_BG: Color32 = Color32::from_rgb(0x16, 0x19, 0x1e);
-    pub const BG: Color32 = Color32::from_rgb(0x0f, 0x11, 0x14);
-    pub const GREEN: Color32 = Color32::from_rgb(0x50, 0xd8, 0x7a);
-    pub const YELLOW: Color32 = Color32::from_rgb(0xf0, 0xc6, 0x4a);
-    pub const RED: Color32 = Color32::from_rgb(0xff, 0x5f, 0x5f);
-    pub const BLUE: Color32 = Color32::from_rgb(0x56, 0x9c, 0xff);
-    pub const PURPLE: Color32 = Color32::from_rgb(0xb4, 0x8e, 0xff);
-    pub const ORANGE: Color32 = Color32::from_rgb(0xff, 0x9f, 0x43);
-    pub const CYAN: Color32 = Color32::from_rgb(0x4e, 0xd4, 0xd4);
-    pub const PINK: Color32 = Color32::from_rgb(0xff, 0x79, 0xc6);
+    use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
-    pub const SERIES: [Color32; 8] = [CYAN, GREEN, ORANGE, PURPLE, PINK, YELLOW, BLUE, RED];
+    use egui::Color32;
+
+    static DARK: AtomicBool = AtomicBool::new(true);
+    /// 0xRRGGBB plus 0x1000000 when set.
+    static ACCENT: AtomicU32 = AtomicU32::new(0);
+    /// Window, card and border colors of the host platform: [dark, light].
+    static SURFACES: [[AtomicU32; 3]; 2] = [
+        [AtomicU32::new(0x1e1e1e), AtomicU32::new(0x262626), AtomicU32::new(0x3a3a3a)],
+        [AtomicU32::new(0xececec), AtomicU32::new(0xf6f6f6), AtomicU32::new(0xd0d0d0)],
+    ];
+
+    fn rgb(v: u32) -> Color32 {
+        Color32::from_rgb((v >> 16) as u8, (v >> 8) as u8, v as u8)
+    }
+    fn pack(c: Color32) -> u32 {
+        (c.r() as u32) << 16 | (c.g() as u32) << 8 | c.b() as u32
+    }
+
+    pub fn set_dark(dark: bool) {
+        DARK.store(dark, Ordering::Relaxed);
+    }
+    pub fn is_dark() -> bool {
+        DARK.load(Ordering::Relaxed)
+    }
+    pub fn set_accent(c: Option<Color32>) {
+        ACCENT.store(c.map(|c| pack(c) | 0x100_0000).unwrap_or(0), Ordering::Relaxed);
+    }
+    /// `[window, card, border]` for dark (`0`) and light (`1`).
+    pub fn set_surfaces(dark: [Color32; 3], light: [Color32; 3]) {
+        for (i, set) in [dark, light].iter().enumerate() {
+            for (j, c) in set.iter().enumerate() {
+                SURFACES[i][j].store(pack(*c), Ordering::Relaxed);
+            }
+        }
+    }
+    fn surface(j: usize) -> Color32 {
+        rgb(SURFACES[usize::from(!is_dark())][j].load(Ordering::Relaxed))
+    }
+    fn pick(dark: u32, light: u32) -> Color32 {
+        rgb(if is_dark() { dark } else { light })
+    }
+
+    /// The OS accent color, or a blue that suits the theme.
+    pub fn accent() -> Color32 {
+        let a = ACCENT.load(Ordering::Relaxed);
+        if a != 0 { rgb(a & 0xff_ffff) } else { pick(0x0a84ff, 0x007aff) }
+    }
+    /// Accent for text: the raw accent can be too dark on dark backgrounds
+    /// (or too light on light ones), so it is blended toward the text color.
+    pub fn accent_text() -> Color32 {
+        let a = accent();
+        let toward = if is_dark() { Color32::WHITE } else { Color32::BLACK };
+        let lum = (a.r() as u32 * 3 + a.g() as u32 * 6 + a.b() as u32) / 10;
+        let t = if is_dark() { if lum < 110 { 0.45 } else { 0.15 } } else if lum > 150 { 0.4 } else { 0.0 };
+        a.lerp_to_gamma(toward, t)
+    }
+    pub fn title() -> Color32 {
+        pick(0xf2f2f2, 0x1d1d1f)
+    }
+    pub fn dim() -> Color32 {
+        pick(0x98989d, 0x6e6e73)
+    }
+    pub fn bg() -> Color32 {
+        surface(0)
+    }
+    pub fn panel_bg() -> Color32 {
+        surface(1)
+    }
+    pub fn border() -> Color32 {
+        surface(2)
+    }
+    /// Unfilled part of meter bars.
+    pub fn track() -> Color32 {
+        pick(0x3a3a3c, 0xdcdce0)
+    }
+    pub fn green() -> Color32 {
+        pick(0x32d74b, 0x248a3d)
+    }
+    pub fn yellow() -> Color32 {
+        pick(0xffd60a, 0xa05a00)
+    }
+    pub fn red() -> Color32 {
+        pick(0xff453a, 0xd70015)
+    }
+    pub fn blue() -> Color32 {
+        pick(0x0a84ff, 0x0040dd)
+    }
+    pub fn purple() -> Color32 {
+        pick(0xbf5af2, 0x8944ab)
+    }
+    pub fn orange() -> Color32 {
+        pick(0xff9f0a, 0xc93400)
+    }
+    pub fn cyan() -> Color32 {
+        pick(0x64d2ff, 0x0071a4)
+    }
+    pub fn pink() -> Color32 {
+        pick(0xff375f, 0xd30f45)
+    }
+    /// Distinct colors for chart series.
+    pub fn series(i: usize) -> Color32 {
+        [cyan, green, orange, purple, pink, yellow, blue, red][i % 8]()
+    }
+    /// Text drawn on a colored badge (LIVE / SAVED).
+    pub fn on_badge() -> Color32 {
+        Color32::BLACK
+    }
 }
 
 /// Green to yellow to red for a 0..=100 load value.
 pub fn load_color(pct: f64) -> Color32 {
     let p = (pct / 100.0).clamp(0.0, 1.0) as f32;
-    let (a, b, t) = if p < 0.5 {
-        (color::GREEN, color::YELLOW, p * 2.0)
-    } else {
-        (color::YELLOW, color::RED, (p - 0.5) * 2.0)
-    };
+    // System green/yellow/red: saturated fills read well on light and dark.
+    let (green, yellow, red) = (Color32::from_rgb(0x34, 0xc7, 0x59), Color32::from_rgb(0xff, 0xcc, 0x00), Color32::from_rgb(0xff, 0x3b, 0x30));
+    let (a, b, t) = if p < 0.5 { (green, yellow, p * 2.0) } else { (yellow, red, (p - 0.5) * 2.0) };
     let l = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t) as u8;
     Color32::from_rgb(l(a.r(), b.r()), l(a.g(), b.g()), l(a.b(), b.b()))
 }
@@ -41,17 +134,23 @@ pub fn load_color(pct: f64) -> Color32 {
 /// A titled box, like btop's panels.
 pub fn panel<R>(ui: &mut Ui, title: &str, add: impl FnOnce(&mut Ui) -> R) -> R {
     Frame::new()
-        .fill(color::PANEL_BG)
-        .stroke(Stroke::new(1.0, color::BOX))
+        .fill(color::panel_bg())
+        .stroke(Stroke::new(1.0, color::border()))
         .corner_radius(CornerRadius::same(6))
         .inner_margin(Margin::same(8))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.label(RichText::new(title).color(color::ACCENT).strong());
+            ui.label(RichText::new(title).color(color::accent_text()).strong());
             ui.add_space(2.0);
             add(ui)
         })
         .inner
+}
+
+/// `load_color` darkened enough to read as text on a light background.
+pub fn load_text_color(pct: f64) -> Color32 {
+    let c = load_color(pct);
+    if color::is_dark() { c } else { c.lerp_to_gamma(Color32::BLACK, 0.4) }
 }
 
 /// Horizontal meter with a label on the left and value text on the right.
@@ -59,10 +158,10 @@ pub fn meter(ui: &mut Ui, label: &str, pct: f64, value: &str) {
     const LABEL_W: f32 = 64.0;
     const VALUE_W: f32 = 190.0;
     ui.horizontal(|ui| {
-        ui.add_sized([LABEL_W, 16.0], egui::Label::new(RichText::new(label).monospace().color(color::DIM)).truncate());
+        ui.add_sized([LABEL_W, 16.0], egui::Label::new(RichText::new(label).monospace().color(color::dim())).truncate());
         let w = (ui.available_width() - VALUE_W - 8.0).max(30.0);
         bar(ui, w, 12.0, pct);
-        ui.add_sized([VALUE_W, 16.0], egui::Label::new(RichText::new(value).monospace().color(color::TITLE)).truncate());
+        ui.add_sized([VALUE_W, 16.0], egui::Label::new(RichText::new(value).monospace().color(color::title())).truncate());
     });
 }
 
@@ -70,12 +169,12 @@ pub fn meter(ui: &mut Ui, label: &str, pct: f64, value: &str) {
 pub fn bar(ui: &mut Ui, w: f32, h: f32, pct: f64) {
     let (rect, _) = ui.allocate_exact_size(Vec2::new(w, h), Sense::hover());
     let p = ui.painter();
-    p.rect_filled(rect, 2.0, Color32::from_rgb(0x26, 0x2a, 0x31));
+    p.rect_filled(rect, 3.0, color::track());
     let frac = (pct / 100.0).clamp(0.0, 1.0) as f32;
     if frac > 0.0 {
         let mut r = rect;
         r.set_width(rect.width() * frac);
-        p.rect_filled(r, 2.0, load_color(pct));
+        p.rect_filled(r, 3.0, load_color(pct));
     }
 }
 

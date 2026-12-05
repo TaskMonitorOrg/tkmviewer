@@ -45,7 +45,7 @@ pub fn show(ui: &mut Ui, db_path: &mut PathBuf, live_hash: Option<&str>, connect
     }
     let mut open = None;
     ui.horizontal(|ui| {
-        ui.label(RichText::new("Database").color(color::DIM));
+        ui.label(RichText::new("Database").color(color::dim()));
         ui.label(RichText::new(db_path.display().to_string()).monospace());
         if ui.button("Refresh").clicked() {
             st.refresh(db_path);
@@ -60,12 +60,12 @@ pub fn show(ui: &mut Ui, db_path: &mut PathBuf, live_hash: Option<&str>, connect
             }
     });
     if let Some(e) = &st.error {
-        ui.label(RichText::new(e).color(color::YELLOW));
+        ui.label(RichText::new(e).color(color::yellow()));
     }
     ui.label(
         RichText::new("Files use the TkmReader schema, so databases recorded by tkmreader open here too.")
             .small()
-            .color(color::DIM),
+            .color(color::dim()),
     );
     ui.add_space(4.0);
 
@@ -120,7 +120,7 @@ pub fn show(ui: &mut Ui, db_path: &mut PathBuf, live_hash: Option<&str>, connect
                     ui.label(format!("{} ({}:{})", r.device_name, r.device_address, r.device_port));
                 });
                 row.col(|ui| {
-                    ui.label(RichText::new(&r.hash).monospace().color(color::DIM));
+                    ui.label(RichText::new(&r.hash).monospace().color(color::dim()));
                 });
                 row.col(|ui| {
                     ui.label(r.core_count.to_string());
@@ -137,12 +137,12 @@ pub fn show(ui: &mut Ui, db_path: &mut PathBuf, live_hash: Option<&str>, connect
                 });
                 row.col(|ui| {
                     if live {
-                        ui.label(RichText::new("• recording").color(color::GREEN));
+                        ui.label(RichText::new("• recording").color(color::green()));
                     } else if r.end == 0 {
-                        ui.label(RichText::new("not closed").color(color::YELLOW))
+                        ui.label(RichText::new("not closed").color(color::yellow()))
                             .on_hover_text("The recorder stopped without ending this session");
                     } else {
-                        ui.label(RichText::new("complete").color(color::DIM));
+                        ui.label(RichText::new("complete").color(color::dim()));
                     }
                 });
                 let resp = row.response();
@@ -163,12 +163,12 @@ pub fn show(ui: &mut Ui, db_path: &mut PathBuf, live_hash: Option<&str>, connect
             .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
             .show(ui.ctx(), |ui| {
                 ui.label(format!("Delete session \"{}\" and all its samples from {}?", r.name, db_path.display()));
-                ui.label(RichText::new("This cannot be undone.").color(color::YELLOW));
+                ui.label(RichText::new("This cannot be undone.").color(color::yellow()));
                 ui.horizontal(|ui| {
                     if ui.button("Cancel").clicked() {
                         keep_open = false;
                     }
-                    if ui.button(RichText::new("Delete").color(color::RED)).clicked() {
+                    if ui.button(RichText::new("Delete").color(color::red())).clicked() {
                         if let Err(e) = store::delete_session(db_path, r.id) {
                             st.error = Some(format!("Delete failed: {e}"));
                         }

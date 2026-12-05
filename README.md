@@ -49,6 +49,29 @@ cargo run --release -- board@192.168.1.10:3357
 Without an argument the app opens the connect dialog. `--db FILE` picks the
 database; the default is `tkmviewer/tkmviewer.db` in the platform data folder.
 
+### Native look
+
+The app follows the platform it runs on (macOS, Windows, Linux on Wayland or
+X11):
+
+- Light or dark from the OS setting, switchable in the top bar
+  (system / light / dark). The OS accent color is used for selection and
+  highlights (macOS accent, Windows accent from the DWM settings, GNOME 47+
+  `accent-color` or KDE `AccentColor`).
+- The system UI and monospace fonts (SF Pro / SF Mono on macOS, Segoe UI /
+  Cascadia Mono or Consolas on Windows, the fontconfig defaults on Linux), with
+  missing glyphs filled from other system fonts.
+- Platform surface colors, corner radii and text sizes after AppKit, WinUI 3
+  and libadwaita.
+- macOS: unified title bar; the tabs sit next to the traffic lights and the bar
+  drags the window. Windows and Linux keep their native title bars.
+- Rendering through wgpu (Metal, Direct3D 12 or Vulkan). Window size and
+  position are restored on the next start.
+- Linux: the Wayland `app_id` is `tkmviewer`; install
+  `packaging/linux/tkmviewer.desktop` so the compositor shows the right name.
+
+`TKMVIEWER_THEME=light` or `dark` overrides the OS theme.
+
 ### Trying it without a device
 
 ```bash

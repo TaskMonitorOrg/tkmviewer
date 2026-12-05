@@ -32,7 +32,7 @@ impl Default for State {
 pub fn show(ui: &mut Ui, v: &View, st: &mut State) {
     let (m, hm, win) = (v.now, v.hist, v.win);
     if m.contexts.is_empty() {
-        ui.label(RichText::new("No context data yet (ContextInfo lane).").color(color::DIM));
+        ui.label(RichText::new("No context data yet (ContextInfo lane).").color(color::dim()));
         return;
     }
     let mut counts = std::collections::HashMap::<u64, usize>::new();
@@ -50,7 +50,7 @@ pub fn show(ui: &mut Ui, v: &View, st: &mut State) {
                 .iter()
                 .enumerate()
                 .filter_map(|(i, e)| {
-                    hm.ctx_hist.get(&e.ctx_id).map(|h| Series::new(&e.ctx_name, color::SERIES[i % 8], h.cpu.points_in(win.src, win.from, win.to)))
+                    hm.ctx_hist.get(&e.ctx_id).map(|h| Series::new(&e.ctx_name, color::series(i), h.cpu.points_in(win.src, win.from, win.to)))
                 })
                 .collect();
             time_plot(ui, "ctx_cpu", 170.0, win, None, "%", s);
@@ -60,7 +60,7 @@ pub fn show(ui: &mut Ui, v: &View, st: &mut State) {
                 .iter()
                 .enumerate()
                 .filter_map(|(i, e)| {
-                    hm.ctx_hist.get(&e.ctx_id).map(|h| Series::new(&e.ctx_name, color::SERIES[i % 8], h.rss.points_in(win.src, win.from, win.to)))
+                    hm.ctx_hist.get(&e.ctx_id).map(|h| Series::new(&e.ctx_name, color::series(i), h.rss.points_in(win.src, win.from, win.to)))
                 })
                 .collect();
             time_plot(ui, "ctx_rss", 170.0, win, None, "MiB", s);
@@ -145,7 +145,7 @@ pub fn show(ui: &mut Ui, v: &View, st: &mut State) {
                     ui.label(RichText::new(counts.get(&c.ctx_id).copied().unwrap_or(0).to_string()).monospace());
                 });
                 row.col(|ui| {
-                    ui.label(RichText::new(format!("{:016x}", c.ctx_id)).monospace().color(color::DIM));
+                    ui.label(RichText::new(format!("{:016x}", c.ctx_id)).monospace().color(color::dim()));
                 });
                 if row.response().clicked() {
                     st.selected = if st.selected == Some(c.ctx_id) { None } else { Some(c.ctx_id) };
@@ -155,11 +155,11 @@ pub fn show(ui: &mut Ui, v: &View, st: &mut State) {
     if st.selected.is_some() {
         ui.separator();
         {
-            ui.label(RichText::new(format!("{} processes in selected context", sel_procs.len())).color(color::ACCENT));
+            ui.label(RichText::new(format!("{} processes in selected context", sel_procs.len())).color(color::accent_text()));
             egui::ScrollArea::vertical().show(ui, |ui| {
                 egui::Grid::new("ctx_proc_grid").striped(true).num_columns(4).spacing([16.0, 2.0]).show(ui, |ui| {
                     for h in ["PID", "Name", "CPU%", "RSS"] {
-                        ui.label(RichText::new(h).strong().color(color::DIM));
+                        ui.label(RichText::new(h).strong().color(color::dim()));
                     }
                     ui.end_row();
                     let mut v = sel_procs.clone();

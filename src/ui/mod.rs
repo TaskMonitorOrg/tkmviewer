@@ -6,6 +6,7 @@ mod contexts;
 mod io;
 mod memory;
 mod overview;
+pub mod platform;
 mod processes;
 mod sessions;
 mod snapshot;
@@ -158,7 +159,7 @@ pub struct TkmApp {
 
 impl TkmApp {
     pub fn new(cc: &eframe::CreationContext<'_>, connect: Option<DeviceTarget>, db: Option<PathBuf>) -> Self {
-        setup_style(&cc.egui_ctx);
+        platform::setup(&cc.egui_ctx);
         let mut settings: Settings = cc
             .storage
             .and_then(|s| eframe::get_value(s, eframe::APP_KEY))
@@ -403,16 +404,19 @@ impl TkmApp {
 
     fn top_bar(&mut self, ui: &mut Ui) {
         ui.horizontal(|ui| {
-            ui.label(RichText::new("TkmViewer").strong().size(16.0).color(color::ACCENT));
+            // macOS: the traffic lights sit here, over the unified title bar.
+            ui.add_space(platform::titlebar_inset());
+            ui.label(RichText::new("TkmViewer").strong().color(color::accent_text()));
             ui.add_space(12.0);
             for t in Tab::ALL {
                 let sel = self.settings.tab == t;
-                let text = RichText::new(t.label()).size(14.0);
+                let text = RichText::new(t.label());
                 if ui.selectable_label(sel, if sel { text.strong() } else { text }).clicked() {
                     self.settings.tab = t;
                 }
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                egui::widgets::global_theme_preference_buttons(ui);
                 if self.is_connected() {
                     if ui.button("Disconnect").clicked() {
                         self.disconnect();
@@ -437,9 +441,9 @@ impl TkmApp {
                     })
                     .response
                     .on_hover_text(hint);
-                ui.label(RichText::new(if self.saved.is_some() { "Interval" } else { "Window" }).color(color::DIM));
+                ui.label(RichText::new(if self.saved.is_some() { "Interval" } else { "Window" }).color(color::dim()));
                 if self.saved.is_some() {
-                    ui.label(RichText::new(TimeSource::System.label()).color(color::DIM))
+                    ui.label(RichText::new(TimeSource::System.label()).color(color::dim()))
                         .on_hover_text("Saved sessions are browsed on the device's SystemTime");
                 } else {
                     egui::ComboBox::from_id_salt("timesrc")
@@ -473,7 +477,7 @@ impl TkmApp {
                         .width(260.0)
                         .show_ui(ui, |ui| {
                             if self.vs.sessions.rows.is_empty() {
-                                ui.label(RichText::new("No sessions in the database").color(color::DIM));
+                                ui.label(RichText::new("No sessions in the database").color(color::dim()));
                             }
                             for r in self.vs.sessions.rows.iter().rev() {
                                 let sel = self.saved.as_ref().is_some_and(|s| s.row.id == r.id);
@@ -485,47 +489,47 @@ impl TkmApp {
                         });
                     if let Loading::Running { what, .. } = &self.loading {
                         ui.spinner();
-                        ui.label(RichText::new(format!("loading {what}…")).color(color::DIM));
+                        ui.label(RichText::new(format!("loading {what}…")).color(color::dim()));
                     }
                 }
                 let Some(v) = view else {
-                    ui.label(RichText::new("No session. Connect to a TaskMonitor device or pick a saved session.").color(color::DIM));
+                    ui.label(RichText::new("No session. Connect to a TaskMonitor device or pick a saved session.").color(color::dim()));
                     return;
                 };
                 if let Some(sv) = &self.saved {
-                    ui.label(RichText::new("SAVED").strong().color(Color32::BLACK).background_color(color::YELLOW));
+                    ui.label(RichText::new(" SAVED ").strong().color(Color32::BLACK).background_color(Color32::from_rgb(0xff, 0xd6, 0x0a)));
                     let label = if self.live_session.is_some() { "Back to live" } else { "Close" };
                     if ui.small_button(label).clicked() {
                         back_to_live = true;
                     }
-                    ui.label(RichText::new(&v.device).strong().color(color::TITLE));
-                    ui.label(RichText::new(format!("session {}", v.hash)).color(color::DIM));
-                    ui.label(RichText::new(format!("{} cores", v.core_count)).color(color::DIM));
-                    ui.label(RichText::new(format!("{} samples", sv.sample_count())).color(color::DIM));
+                    ui.label(RichText::new(&v.device).strong().color(color::title()));
+                    ui.label(RichText::new(format!("session {}", v.hash)).color(color::dim()));
+                    ui.label(RichText::new(format!("{} cores", v.core_count)).color(color::dim()));
+                    ui.label(RichText::new(format!("{} samples", sv.sample_count())).color(color::dim()));
                     return;
                 }
-                ui.label(RichText::new("LIVE").strong().color(Color32::BLACK).background_color(color::GREEN));
-                ui.label(RichText::new(&v.device).strong().color(color::TITLE));
-                ui.label(RichText::new(format!("session {}", v.hash)).color(color::DIM));
-                ui.label(RichText::new(format!("{} cores", v.core_count)).color(color::DIM));
+                ui.label(RichText::new(" LIVE ").strong().color(Color32::BLACK).background_color(Color32::from_rgb(0x32, 0xd7, 0x4b)));
+                ui.label(RichText::new(&v.device).strong().color(color::title()));
+                ui.label(RichText::new(format!("session {}", v.hash)).color(color::dim()));
+                ui.label(RichText::new(format!("{} cores", v.core_count)).color(color::dim()));
                 if !v.libtkm_version.is_empty() {
                     let ok = v.libtkm_version == SCHEMA_VERSION;
                     let txt = format!("libtkm {}", v.libtkm_version);
                     if ok {
-                        ui.label(RichText::new(txt).color(color::DIM));
+                        ui.label(RichText::new(txt).color(color::dim()));
                     } else {
-                        ui.label(RichText::new(format!("! {txt}")).color(color::YELLOW))
+                        ui.label(RichText::new(format!("! {txt}")).color(color::yellow()))
                             .on_hover_text(format!("This viewer was built against LibTaskMonitor {SCHEMA_VERSION} schemas"));
                     }
                 }
                 for l in v.lanes.iter().filter(|l| !l.sources.is_empty()) {
                     let srcs: Vec<&str> = l.sources.iter().map(|s| s.as_str_name()).collect();
-                    ui.label(RichText::new(format!("{} {}", l.name, widgets::fmt_interval(l.interval))).color(color::ACCENT))
+                    ui.label(RichText::new(format!("{} {}", l.name, widgets::fmt_interval(l.interval))).color(color::accent_text()))
                         .on_hover_text(srcs.join(", "));
                 }
                 if let Some(t) = model.last_times {
                     let age = now_secs().saturating_sub(t.receive);
-                    ui.label(RichText::new(format!("{} samples, last {} s ago", model.samples, age)).color(color::DIM));
+                    ui.label(RichText::new(format!("{} samples, last {} s ago", model.samples, age)).color(color::dim()));
                 }
             });
         }
@@ -546,12 +550,12 @@ impl TkmApp {
     fn status_bar(&mut self, ui: &mut Ui) {
         ui.horizontal(|ui| {
             let (dot, txt) = match &self.conn {
-                ConnState::Idle => (color::DIM, "offline".to_string()),
-                ConnState::Connecting(1) => (color::YELLOW, "connecting…".to_string()),
-                ConnState::Connecting(n) => (color::YELLOW, format!("reconnecting (attempt {n})…")),
-                ConnState::Handshake => (color::YELLOW, "waiting for session…".to_string()),
-                ConnState::Live => (color::GREEN, format!("live: {}:{}", self.settings.target.address, self.settings.target.port)),
-                ConnState::Lost(r) => (color::RED, format!("disconnected: {r}")),
+                ConnState::Idle => (color::dim(), "offline".to_string()),
+                ConnState::Connecting(1) => (color::yellow(), "connecting…".to_string()),
+                ConnState::Connecting(n) => (color::yellow(), format!("reconnecting (attempt {n})…")),
+                ConnState::Handshake => (color::yellow(), "waiting for session…".to_string()),
+                ConnState::Live => (color::green(), format!("live: {}:{}", self.settings.target.address, self.settings.target.port)),
+                ConnState::Lost(r) => (color::red(), format!("disconnected: {r}")),
             };
             ui.label(RichText::new("•").color(dot).size(18.0));
             ui.label(txt);
@@ -559,13 +563,13 @@ impl TkmApp {
             match &self.recorder {
                 Some(r) => {
                     let rows = r.stats.rows.load(Ordering::Relaxed);
-                    ui.label(RichText::new(format!("recording: {} rows written to {}", rows, r.path.display())).color(color::DIM));
+                    ui.label(RichText::new(format!("recording: {} rows written to {}", rows, r.path.display())).color(color::dim()));
                     if let Some(e) = r.stats.last_error.lock().unwrap().as_ref() {
-                        ui.label(RichText::new(format!("! {e}")).color(color::RED));
+                        ui.label(RichText::new(format!("! {e}")).color(color::red()));
                     }
                 }
                 None => {
-                    ui.label(RichText::new("not recording").color(color::DIM));
+                    ui.label(RichText::new("not recording").color(color::dim()));
                 }
             }
             if let Loading::Running { what, .. } = &self.loading {
@@ -575,10 +579,10 @@ impl TkmApp {
             }
             if let Some((_, msg, err)) = self.log.back() {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let r = ui.label(RichText::new(msg).color(if *err { color::YELLOW } else { color::DIM }));
+                    let r = ui.label(RichText::new(msg).color(if *err { color::yellow() } else { color::dim() }));
                     r.on_hover_ui(|ui| {
                         for (t, m, e) in self.log.iter().rev().take(20) {
-                            ui.label(RichText::new(format!("{}  {m}", widgets::fmt_epoch(*t))).color(if *e { color::YELLOW } else { color::TITLE }));
+                            ui.label(RichText::new(format!("{}  {m}", widgets::fmt_epoch(*t))).color(if *e { color::yellow() } else { color::title() }));
                         }
                     });
                 });
@@ -635,11 +639,11 @@ impl TkmApp {
                 ui.label(
                     RichText::new("Polling intervals come from the device (taskmonitor.conf) in its session reply.")
                         .small()
-                        .color(color::DIM),
+                        .color(color::dim()),
                 );
                 if !self.settings.recent.is_empty() {
                     ui.separator();
-                    ui.label(RichText::new("Recent").color(color::DIM));
+                    ui.label(RichText::new("Recent").color(color::dim()));
                     let mut pick = None;
                     for t in &self.settings.recent {
                         if ui.link(format!("{}  {}:{}", t.name, t.address, t.port)).clicked() {
@@ -691,21 +695,10 @@ fn session_view(info: &monitor::SessionInfo, lanes: Vec<LaneInfo>, target: &Devi
     }
 }
 
-fn setup_style(ctx: &egui::Context) {
-    ctx.set_theme(egui::Theme::Dark);
-    ctx.all_styles_mut(|style| {
-        style.visuals.panel_fill = color::BG;
-        style.visuals.override_text_color = Some(Color32::from_gray(215));
-        style.visuals.window_fill = color::PANEL_BG;
-        style.visuals.extreme_bg_color = Color32::from_rgb(0x0b, 0x0d, 0x10);
-        style.visuals.selection.bg_fill = Color32::from_rgb(0x1f, 0x4e, 0x6b);
-        style.spacing.item_spacing = egui::vec2(8.0, 6.0);
-    });
-}
-
 impl eframe::App for TkmApp {
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        platform::sync_theme(&ctx);
         self.drain_events();
         self.poll_loading();
         self.shortcuts(&ctx);
@@ -719,7 +712,19 @@ impl eframe::App for TkmApp {
             }
 
         egui::Panel::top("top").show(ui, |ui| {
-            ui.add_space(4.0);
+            if platform::OS == platform::Os::MacOs {
+                // With the title bar hidden, the top bar is where the window
+                // is dragged from (and double-clicked to zoom), as in Finder.
+                let bar = ui.interact(ui.max_rect(), ui.scope_id().with("titlebar"), egui::Sense::click_and_drag());
+                if bar.drag_started() {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
+                }
+                if bar.double_clicked() {
+                    let max = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!max));
+                }
+            }
+            ui.add_space(if platform::OS == platform::Os::MacOs { 6.0 } else { 4.0 });
             self.top_bar(ui);
             ui.add_space(2.0);
             self.session_strip(ui);

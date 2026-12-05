@@ -123,9 +123,9 @@ pub fn show(ui: &mut Ui, v: &View, st: &mut State) {
             st.filter.clear();
         }
         ui.checkbox(&mut st.tree, "Tree");
-        ui.label(RichText::new(format!("{} processes", m.procs.len())).color(color::DIM));
+        ui.label(RichText::new(format!("{} processes", m.procs.len())).color(color::dim()));
         if m.procs_t.monotonic > 0 {
-            ui.label(RichText::new(format!("snapshot at {}", w::fmt_axis_time(win.src, m.procs_t.get(win.src) as f64))).color(color::DIM));
+            ui.label(RichText::new(format!("snapshot at {}", w::fmt_axis_time(win.src, m.procs_t.get(win.src) as f64))).color(color::dim()));
         }
     });
     ui.add_space(4.0);
@@ -193,18 +193,18 @@ fn table(ui: &mut Ui, list: &[(&ProcInfoEntry, usize)], st: &mut State) {
                     ui.label(RichText::new(p.pid.to_string()).monospace());
                 });
                 row.col(|ui| {
-                    ui.label(RichText::new(p.ppid.to_string()).monospace().color(color::DIM));
+                    ui.label(RichText::new(p.ppid.to_string()).monospace().color(color::dim()));
                 });
                 row.col(|ui| {
                     let indent = if depth > 0 { format!("{}· ", "   ".repeat(depth)) } else { String::new() };
                     ui.label(RichText::new(format!("{indent}{}", p.comm)).monospace());
                 });
                 row.col(|ui| {
-                    ui.label(RichText::new(&p.ctx_name).monospace().color(color::DIM));
+                    ui.label(RichText::new(&p.ctx_name).monospace().color(color::dim()));
                 });
                 row.col(|ui| {
                     w::bar(ui, 40.0, 8.0, p.cpu_percent as f64);
-                    ui.label(RichText::new(format!("{:>3}", p.cpu_percent)).monospace().color(w::load_color(p.cpu_percent as f64)));
+                    ui.label(RichText::new(format!("{:>3}", p.cpu_percent)).monospace().color(w::load_text_color(p.cpu_percent as f64)));
                 });
                 row.col(|ui| {
                     ui.label(RichText::new(w::fmt_ticks(p.cpu_time)).monospace());
@@ -229,7 +229,7 @@ fn detail(ui: &mut Ui, m: &Model, hm: &Model, win: PlotWindow, pid: u32, st: &mu
     let info = m.procs.iter().find(|p| p.pid == pid);
     ui.horizontal(|ui| {
         let name = info.map(|p| p.comm.as_str()).or_else(|| m.proc_acct.get(&pid).map(|a| a.0.ac_comm.as_str())).unwrap_or("?");
-        ui.label(RichText::new(format!("{name}  [{pid}]")).strong().size(16.0).color(color::ACCENT));
+        ui.label(RichText::new(format!("{name}  [{pid}]")).strong().size(16.0).color(color::accent_text()));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if ui.small_button("×").clicked() {
                 st.selected = None;
@@ -251,7 +251,7 @@ fn detail(ui: &mut Ui, m: &Model, hm: &Model, win: PlotWindow, pid: u32, st: &mu
         if let Some(h) = hm.proc_hist.get(&pid) {
             ui.add_space(6.0);
             panel(ui, "CPU %", |ui| {
-                time_plot(ui, "pcpu", 120.0, win, None, "%", vec![Series::new("cpu", color::CYAN, h.cpu.points_in(win.src, win.from, win.to)).filled()]);
+                time_plot(ui, "pcpu", 120.0, win, None, "%", vec![Series::new("cpu", color::cyan(), h.cpu.points_in(win.src, win.from, win.to)).filled()]);
             });
             ui.add_space(4.0);
             panel(ui, "Memory", |ui| {
@@ -263,8 +263,8 @@ fn detail(ui: &mut Ui, m: &Model, hm: &Model, win: PlotWindow, pid: u32, st: &mu
                     None,
                     "MiB",
                     vec![
-                        Series::new("rss", color::PURPLE, h.rss.points_in(win.src, win.from, win.to)).filled(),
-                        Series::new("pss", color::ORANGE, h.pss.points_in(win.src, win.from, win.to)),
+                        Series::new("rss", color::purple(), h.rss.points_in(win.src, win.from, win.to)).filled(),
+                        Series::new("pss", color::orange(), h.pss.points_in(win.src, win.from, win.to)),
                     ],
                 );
             });
@@ -309,7 +309,7 @@ fn detail(ui: &mut Ui, m: &Model, hm: &Model, win: PlotWindow, pid: u32, st: &mu
 }
 
 pub fn kv(ui: &mut Ui, k: &str, v: String) {
-    ui.label(RichText::new(k).color(color::DIM));
+    ui.label(RichText::new(k).color(color::dim()));
     ui.label(RichText::new(v).monospace());
     ui.end_row();
 }

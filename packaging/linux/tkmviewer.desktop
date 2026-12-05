@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=TkmViewer
+GenericName=System Monitor
+Comment=Live viewer and recorder for TaskMonitor devices
+Exec=tkmviewer %F
+Icon=tkmviewer
+Terminal=false
+Categories=System;Monitor;Development;
+Keywords=taskmonitor;cpu;memory;process;monitor;
+StartupWMClass=tkmviewer

@@ -19,17 +19,17 @@ pub fn show(ui: &mut Ui, v: &View) {
                     None,
                     "MiB",
                     vec![
-                        Series::new("available", color::GREEN, hm.mem_avail_mb.points_in(v.fast.src, v.fast.from, v.fast.to)),
-                        Series::new("cached", color::CYAN, hm.mem_cached_mb.points_in(v.fast.src, v.fast.from, v.fast.to)),
-                        Series::new("active", color::PURPLE, hm.mem_active_mb.points_in(v.fast.src, v.fast.from, v.fast.to)),
-                        Series::new("inactive", color::BLUE, hm.mem_inactive_mb.points_in(v.fast.src, v.fast.from, v.fast.to)),
-                        Series::new("slab", color::ORANGE, hm.mem_slab_mb.points_in(v.fast.src, v.fast.from, v.fast.to)),
+                        Series::new("available", color::green(), hm.mem_avail_mb.points_in(v.fast.src, v.fast.from, v.fast.to)),
+                        Series::new("cached", color::cyan(), hm.mem_cached_mb.points_in(v.fast.src, v.fast.from, v.fast.to)),
+                        Series::new("active", color::purple(), hm.mem_active_mb.points_in(v.fast.src, v.fast.from, v.fast.to)),
+                        Series::new("inactive", color::blue(), hm.mem_inactive_mb.points_in(v.fast.src, v.fast.from, v.fast.to)),
+                        Series::new("slab", color::orange(), hm.mem_slab_mb.points_in(v.fast.src, v.fast.from, v.fast.to)),
                     ],
                 );
             });
             panel(&mut c[1], "Paging (per second)", |ui| {
                 if m.vm.is_none() {
-                    ui.label(RichText::new("No VM statistics (SysProcVMStat not enabled on device).").color(color::DIM));
+                    ui.label(RichText::new("No VM statistics (SysProcVMStat not enabled on device).").color(color::dim()));
                 }
                 time_plot(
                     ui,
@@ -39,11 +39,11 @@ pub fn show(ui: &mut Ui, v: &View) {
                     None,
                     "/s",
                     vec![
-                        Series::new("major faults", color::RED, hm.vm_majfault.points_in(win.src, win.from, win.to)),
-                        Series::new("swap in", color::ORANGE, hm.vm_swpin.points_in(win.src, win.from, win.to)),
-                        Series::new("swap out", color::YELLOW, hm.vm_swpout.points_in(win.src, win.from, win.to)),
-                        Series::new("page in", color::CYAN, hm.vm_pgin.points_in(win.src, win.from, win.to)),
-                        Series::new("page out", color::PURPLE, hm.vm_pgout.points_in(win.src, win.from, win.to)),
+                        Series::new("major faults", color::red(), hm.vm_majfault.points_in(win.src, win.from, win.to)),
+                        Series::new("swap in", color::orange(), hm.vm_swpin.points_in(win.src, win.from, win.to)),
+                        Series::new("swap out", color::yellow(), hm.vm_swpout.points_in(win.src, win.from, win.to)),
+                        Series::new("page in", color::cyan(), hm.vm_pgin.points_in(win.src, win.from, win.to)),
+                        Series::new("page out", color::purple(), hm.vm_pgout.points_in(win.src, win.from, win.to)),
                     ],
                 );
             });
@@ -52,7 +52,7 @@ pub fn show(ui: &mut Ui, v: &View) {
         ui.columns(3, |c| {
             panel(&mut c[0], "/proc/meminfo", |ui| {
                 let Some(mem) = &m.mem else {
-                    ui.label(RichText::new("No data").color(color::DIM));
+                    ui.label(RichText::new("No data").color(color::dim()));
                     return;
                 };
                 egui::Grid::new("meminfo").num_columns(2).striped(true).spacing([16.0, 2.0]).show(ui, |ui| {
@@ -82,21 +82,21 @@ pub fn show(ui: &mut Ui, v: &View) {
             });
             panel(&mut c[1], "/proc/vmstat", |ui| {
                 let Some((vm, _)) = &m.vm else {
-                    ui.label(RichText::new("No data").color(color::DIM));
+                    ui.label(RichText::new("No data").color(color::dim()));
                     return;
                 };
                 let vals = vm_values(vm);
                 egui::ScrollArea::vertical().id_salt("vm").max_height(420.0).show(ui, |ui| {
                     egui::Grid::new("vmstat").num_columns(3).striped(true).spacing([16.0, 2.0]).show(ui, |ui| {
                         for hd in ["Counter", "Total", "Rate/s"] {
-                            ui.label(RichText::new(hd).strong().color(color::DIM));
+                            ui.label(RichText::new(hd).strong().color(color::dim()));
                         }
                         ui.end_row();
                         for k in 0..32 {
                             ui.label(RichText::new(VM_FIELDS[k]).monospace());
                             ui.label(RichText::new(w::fmt_count(vals[k] as f64)).monospace());
                             let r = m.vm_rates[k];
-                            ui.label(RichText::new(w::fmt_count(r)).monospace().color(if r > 0.0 { color::YELLOW } else { color::DIM }));
+                            ui.label(RichText::new(w::fmt_count(r)).monospace().color(if r > 0.0 { color::yellow() } else { color::dim() }));
                             ui.end_row();
                         }
                     });
@@ -104,16 +104,16 @@ pub fn show(ui: &mut Ui, v: &View) {
             });
             panel(&mut c[2], "/proc/buddyinfo (free blocks per order)", |ui| {
                 if m.buddy.is_empty() {
-                    ui.label(RichText::new("No data").color(color::DIM));
+                    ui.label(RichText::new("No data").color(color::dim()));
                     return;
                 }
                 egui::ScrollArea::horizontal().id_salt("buddy").show(ui, |ui| {
                     let orders = m.buddy.iter().map(|b| b.data.split_whitespace().count()).max().unwrap_or(0);
                     egui::Grid::new("buddy").num_columns(orders + 2).striped(true).spacing([10.0, 2.0]).show(ui, |ui| {
-                        ui.label(RichText::new("Node").strong().color(color::DIM));
-                        ui.label(RichText::new("Zone").strong().color(color::DIM));
+                        ui.label(RichText::new("Node").strong().color(color::dim()));
+                        ui.label(RichText::new("Zone").strong().color(color::dim()));
                         for o in 0..orders {
-                            ui.label(RichText::new(o.to_string()).strong().color(color::DIM));
+                            ui.label(RichText::new(o.to_string()).strong().color(color::dim()));
                         }
                         ui.end_row();
                         for b in &m.buddy {

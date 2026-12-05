@@ -10,7 +10,7 @@ pub fn show(ui: &mut Ui, v: &View, _vs: &mut ViewState) {
     let (m, hm, win) = (v.now, v.hist, v.win);
     if m.samples == 0 {
         ui.centered_and_justified(|ui| {
-            ui.label(RichText::new("Waiting for data…").color(color::DIM).size(18.0));
+            ui.label(RichText::new("Waiting for data…").color(color::dim()).size(18.0));
         });
         return;
     }
@@ -44,10 +44,10 @@ fn cpu_box(ui: &mut Ui, m: &Model, hm: &Model, win: PlotWindow, h: f32) {
                     Some(100.0),
                     "%",
                     vec![
-                        Series::new("total", color::CYAN, hm.cpu_total.all.points_in(win.src, win.from, win.to)).filled(),
-                        Series::new("user", color::GREEN, hm.cpu_total.usr.points_in(win.src, win.from, win.to)),
-                        Series::new("system", color::RED, hm.cpu_total.sys.points_in(win.src, win.from, win.to)),
-                        Series::new("iowait", color::YELLOW, hm.cpu_total.iow.points_in(win.src, win.from, win.to)),
+                        Series::new("total", color::cyan(), hm.cpu_total.all.points_in(win.src, win.from, win.to)).filled(),
+                        Series::new("user", color::green(), hm.cpu_total.usr.points_in(win.src, win.from, win.to)),
+                        Series::new("system", color::red(), hm.cpu_total.sys.points_in(win.src, win.from, win.to)),
+                        Series::new("iowait", color::yellow(), hm.cpu_total.iow.points_in(win.src, win.from, win.to)),
                     ],
                 );
             });
@@ -57,7 +57,7 @@ fn cpu_box(ui: &mut Ui, m: &Model, hm: &Model, win: PlotWindow, h: f32) {
                     ui.label(
                         RichText::new(format!("usr {}%  sys {}%  iow {}%", c.usr, c.sys, c.iow))
                             .monospace()
-                            .color(color::DIM),
+                            .color(color::dim()),
                     );
                 }
                 let cores = st.core.len();
@@ -66,7 +66,7 @@ fn cpu_box(ui: &mut Ui, m: &Model, hm: &Model, win: PlotWindow, h: f32) {
                     egui::Grid::new("cores").num_columns(cols * 2).spacing([6.0, 3.0]).show(ui, |ui| {
                         let bar_w = (ui.available_width() / cols as f32 - 110.0).max(60.0);
                         for (i, c) in st.core.iter().enumerate() {
-                            ui.label(RichText::new(format!("{:>6}", c.name)).monospace().color(color::DIM));
+                            ui.label(RichText::new(format!("{:>6}", c.name)).monospace().color(color::dim()));
                             ui.horizontal(|ui| {
                                 w::bar(ui, bar_w, 10.0, c.all as f64);
                                 ui.label(RichText::new(format!("{:>3}%", c.all)).monospace());
@@ -101,8 +101,8 @@ fn mem_box(ui: &mut Ui, m: &Model, hm: &Model, win: PlotWindow, h: f32) {
             Some(100.0),
             "%",
             vec![
-                Series::new("mem used", color::PURPLE, hm.mem_used_pct.points_in(win.src, win.from, win.to)).filled(),
-                Series::new("swap used", color::ORANGE, hm.swap_used_pct.points_in(win.src, win.from, win.to)),
+                Series::new("mem used", color::purple(), hm.mem_used_pct.points_in(win.src, win.from, win.to)).filled(),
+                Series::new("swap used", color::orange(), hm.swap_used_pct.points_in(win.src, win.from, win.to)),
             ],
         );
     });
@@ -116,7 +116,7 @@ fn pressure_box(ui: &mut Ui, m: &Model, hm: &Model, win: PlotWindow, h: f32) {
             w::meter(ui, "mem", v(&p.mem_some), &format!("{:.2}% full {:.2}%", v(&p.mem_some), v(&p.mem_full)));
             w::meter(ui, "io", v(&p.io_some), &format!("{:.2}% full {:.2}%", v(&p.io_some), v(&p.io_full)));
         } else {
-            ui.label(RichText::new("No pressure data (kernel without PSI, or source disabled)").color(color::DIM));
+            ui.label(RichText::new("No pressure data (kernel without PSI, or source disabled)").color(color::dim()));
         }
         time_plot(
             ui,
@@ -126,9 +126,9 @@ fn pressure_box(ui: &mut Ui, m: &Model, hm: &Model, win: PlotWindow, h: f32) {
             None,
             "%",
             vec![
-                Series::new("cpu some", color::CYAN, hm.psi_cpu_some.points_in(win.src, win.from, win.to)),
-                Series::new("mem some", color::PURPLE, hm.psi_mem_some.points_in(win.src, win.from, win.to)),
-                Series::new("io some", color::ORANGE, hm.psi_io_some.points_in(win.src, win.from, win.to)),
+                Series::new("cpu some", color::cyan(), hm.psi_cpu_some.points_in(win.src, win.from, win.to)),
+                Series::new("mem some", color::purple(), hm.psi_mem_some.points_in(win.src, win.from, win.to)),
+                Series::new("io some", color::orange(), hm.psi_io_some.points_in(win.src, win.from, win.to)),
             ],
         );
     });
@@ -141,15 +141,15 @@ fn top_procs_box(ui: &mut Ui, m: &Model, h: f32) {
         let rows = ((h - 40.0) / 18.0).max(5.0) as usize;
         egui::Grid::new("top_procs").striped(true).num_columns(5).spacing([12.0, 2.0]).show(ui, |ui| {
             for hdr in ["PID", "Name", "Context", "CPU%", "RSS"] {
-                ui.label(RichText::new(hdr).strong().color(color::DIM));
+                ui.label(RichText::new(hdr).strong().color(color::dim()));
             }
             ui.end_row();
             for p in v.into_iter().take(rows) {
-                ui.label(RichText::new(p.pid.to_string()).monospace().color(color::DIM));
-                ui.label(RichText::new(&p.comm).monospace().color(color::TITLE));
-                ui.label(RichText::new(&p.ctx_name).monospace().color(color::DIM));
-                ui.label(RichText::new(format!("{:>3}", p.cpu_percent)).monospace().color(w::load_color(p.cpu_percent as f64)));
-                ui.label(RichText::new(w::fmt_kb(p.mem_rss)).monospace().color(color::TITLE));
+                ui.label(RichText::new(p.pid.to_string()).monospace().color(color::dim()));
+                ui.label(RichText::new(&p.comm).monospace().color(color::title()));
+                ui.label(RichText::new(&p.ctx_name).monospace().color(color::dim()));
+                ui.label(RichText::new(format!("{:>3}", p.cpu_percent)).monospace().color(w::load_text_color(p.cpu_percent as f64)));
+                ui.label(RichText::new(w::fmt_kb(p.mem_rss)).monospace().color(color::title()));
                 ui.end_row();
             }
         });
@@ -167,13 +167,13 @@ fn io_box(ui: &mut Ui, m: &Model, hm: &Model, win: PlotWindow, h: f32) {
             shown += 1;
         }
         if shown == 0 {
-            ui.label(RichText::new("No disk activity").color(color::DIM));
+            ui.label(RichText::new("No disk activity").color(color::dim()));
         }
         if let Some(e) = &m.proc_event {
             ui.label(
                 RichText::new(format!("fork {}  exec {}  exit {}  uid {}  gid {}", e.fork_count, e.exec_count, e.exit_count, e.uid_count, e.gid_count))
                     .monospace()
-                    .color(color::DIM),
+                    .color(color::dim()),
             );
         }
         time_plot(
@@ -184,9 +184,9 @@ fn io_box(ui: &mut Ui, m: &Model, hm: &Model, win: PlotWindow, h: f32) {
             None,
             "",
             vec![
-                Series::new("fork", color::GREEN, hm.ev_fork.points_in(win.src, win.from, win.to)),
-                Series::new("exec", color::CYAN, hm.ev_exec.points_in(win.src, win.from, win.to)),
-                Series::new("exit", color::RED, hm.ev_exit.points_in(win.src, win.from, win.to)),
+                Series::new("fork", color::green(), hm.ev_fork.points_in(win.src, win.from, win.to)),
+                Series::new("exec", color::cyan(), hm.ev_exec.points_in(win.src, win.from, win.to)),
+                Series::new("exit", color::red(), hm.ev_exit.points_in(win.src, win.from, win.to)),
             ],
         );
     });
