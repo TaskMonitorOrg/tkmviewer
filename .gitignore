@@ -2,3 +2,4 @@
 /target
 *.db
 /packaging/linux/generated-cargo-sources.json
+.DS_Store
