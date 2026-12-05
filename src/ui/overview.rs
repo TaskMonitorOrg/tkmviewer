@@ -32,10 +32,10 @@ pub fn show(ui: &mut Ui, v: &View, _vs: &mut ViewState) {
         // Three rows that exactly fill the view (6 pt gaps); scroll only
         // when the window is too short for useful charts.
         let h = ((ui.available_height() - 24.0) / 3.0).floor().max(200.0);
-        cpu_box(ui, m, hm, v.fast, h);
+        cpu_box(ui, m, hm, v.win, h);
         ui.add_space(6.0);
         ui.columns(2, |c| {
-            mem_box(&mut c[0], m, hm, v.fast, h);
+            mem_box(&mut c[0], m, hm, v.win, h);
             pressure_box(&mut c[1], m, hm, win, h);
         });
         ui.add_space(6.0);

@@ -3,10 +3,11 @@
 //! Saved-session playback: all samples of the session sorted by SystemTime,
 //! a timeline strip of CPU total over the whole session, and a cursor.
 //!
-//! Tables show the state at the cursor (`now`, rebuilt on the UI thread from
-//! the few samples just before it). Charts show `[cursor, cursor + interval]`
-//! (`hist`, rebuilt on a worker thread because a long interval can mean many
-//! thousands of samples).
+//! Charts show `[cursor, cursor + interval]`, always one interval wide. Tables
+//! and meters show, per source, the last sample in that interval (`now`,
+//! rebuilt on the UI thread from the few samples just before the interval
+//! end). The chart series (`hist`) are rebuilt on a worker thread, because
+//! a long interval can mean many thousands of samples.
 
 use std::collections::HashMap;
 use std::mem::{Discriminant, discriminant};
@@ -47,10 +48,10 @@ pub struct Saved {
     pub end: u64,
     /// SystemTime seconds of the selected point.
     pub cursor: u64,
-    /// State at the cursor, for tables and meters.
+    /// State at the end of the chart interval, for tables and meters.
     pub now: Model,
-    /// Cursor `now` was built for.
-    now_at: u64,
+    /// Cursor and interval `now` was built for.
+    now_key: Key,
     /// Series for the charts.
     pub hist: Model,
     /// Cursor and interval `hist` was built for.
@@ -81,7 +82,7 @@ impl Saved {
         let start = samples.first().map(|s| s.times.system).unwrap_or(row.start);
         let end = samples.last().map(|s| s.times.system).unwrap_or(start).max(start);
         let samples: Arc<Vec<Arc<Sample>>> = Arc::new(samples.into_iter().map(Arc::new).collect());
-        let now = snapshot_at(&samples, start);
+        let now = snapshot_in(&samples, start, interval_end(start, end, interval));
         let hist = history(&samples, start, interval);
         Self {
             row,
@@ -92,7 +93,7 @@ impl Saved {
             end,
             cursor: start,
             now,
-            now_at: start,
+            now_key: (start, interval),
             hist,
             hist_key: Some((start, interval)),
             pending: None,
@@ -107,8 +108,9 @@ impl Saved {
     /// Chart window from the cursor.
     ///
     /// The cursor is a SystemTime, so for the other clocks it maps through
-    /// the sample at (or just before) the cursor. The window stops at the
-    /// session end and is at least 10 s wide.
+    /// the sample at (or just before) the cursor. The window is exactly
+    /// `interval` wide, also past the session end; "All" runs to the end and
+    /// is at least 10 s wide.
     ///
     /// # Arguments
     /// * `interval` - Window length in seconds (0 = to the end).
@@ -119,25 +121,29 @@ impl Saved {
             self.samples.get(i).map(|s| s.times.get(src) as f64 + (t as f64 - s.times.system as f64))
         };
         let from = at(self.cursor).unwrap_or(self.cursor as f64);
-        // An interval longer than the rest of the session stops at its end.
-        let end = self.samples.last().map(|s| s.times.get(src) as f64).unwrap_or(from);
-        let to = if interval == 0 { end } else { (from + interval as f64).min(end) };
-        PlotWindow { src, from, to: to.max(from + 10.0) }
+        // Every chart is exactly one interval wide, also near the session
+        // end (the rest stays empty); "All" runs to the end.
+        let to = if interval == 0 {
+            self.samples.last().map(|s| s.times.get(src) as f64).unwrap_or(from).max(from + 10.0)
+        } else {
+            from + interval as f64
+        };
+        PlotWindow { src, from, to }
     }
 
     /// Keeps `now` and `hist` in step with the cursor and interval.
     ///
     /// `now` is rebuilt right away (it only needs the samples just before
-    /// the cursor); `hist` is rebuilt on a worker thread and swapped in when
+    /// the interval end); `hist` is rebuilt on a worker thread and swapped in when
     /// ready, while the previous one stays on screen. Call every frame.
     ///
     /// # Arguments
     /// * `interval` - Chart interval in seconds (0 = to the end).
     /// * `ctx` - For repaint requests while a build is pending.
     pub fn update(&mut self, interval: u64, ctx: &egui::Context) {
-        if self.now_at != self.cursor {
-            self.now = snapshot_at(&self.samples, self.cursor);
-            self.now_at = self.cursor;
+        if self.now_key != (self.cursor, interval) {
+            self.now = snapshot_in(&self.samples, self.cursor, interval_end(self.cursor, self.end, interval));
+            self.now_key = (self.cursor, interval);
         }
         if let Some((key, rx)) = &self.pending {
             match rx.try_recv() {
@@ -182,18 +188,40 @@ fn upper(samples: &[Arc<Sample>], t: u64) -> usize {
     samples.partition_point(|s| s.times.system <= t)
 }
 
+/// SystemTime seconds where the chart interval starting at `cursor` ends
+/// (`end`, the session end, for "All").
+fn interval_end(cursor: u64, end: u64, interval: u64) -> u64 {
+    if interval == 0 { end } else { cursor.saturating_add(interval) }
+}
+
 /// The samples needed to know every source's value at `t`: per source the
 /// last two (two so rates such as disk ops/s can be computed), and every
 /// process accounting record, within `LOOKBACK_SECS`. Oldest first.
-fn tail_at(samples: &[Arc<Sample>], t: u64) -> Vec<Arc<Sample>> {
+///
+/// # Arguments
+/// * `samples` - The session, sorted by SystemTime.
+/// * `t` - SystemTime seconds; samples after it are ignored.
+/// * `since` - `Some(s)`: a source whose newest sample is older than `s` is
+///   left out, and so are accounting records older than `s`. `None`: no
+///   lower bound besides the lookback.
+fn tail_at(samples: &[Arc<Sample>], t: u64, since: Option<u64>) -> Vec<Arc<Sample>> {
     let mut per_kind: HashMap<Discriminant<Payload>, usize> = HashMap::new();
     let mut out = Vec::new();
+    let since = since.unwrap_or(0);
     for s in samples[..upper(samples, t)].iter().rev() {
         if s.times.system + LOOKBACK_SECS < t {
             break;
         }
+        let acct = matches!(s.payload, Payload::ProcAcct(_));
         let n = per_kind.entry(discriminant(&s.payload)).or_default();
-        if *n < 2 || matches!(s.payload, Payload::ProcAcct(_)) {
+        // Newest sample of this source is before the interval: none in it.
+        if *n == 0 && s.times.system < since {
+            *n = usize::MAX;
+        }
+        if acct && s.times.system < since {
+            continue;
+        }
+        if *n < 2 || (acct && *n != usize::MAX) {
             *n += 1;
             out.push(s.clone());
         }
@@ -202,10 +230,12 @@ fn tail_at(samples: &[Arc<Sample>], t: u64) -> Vec<Arc<Sample>> {
     out
 }
 
-/// The state at `t` for tables and meters (built from [`tail_at`]).
-fn snapshot_at(samples: &[Arc<Sample>], t: u64) -> Model {
+/// The state for tables and meters: per source, the last sample in
+/// `[from, to]` (with the one before it, for rates). Sources without a
+/// sample in the interval stay empty, as in live mode before they arrive.
+fn snapshot_in(samples: &[Arc<Sample>], from: u64, to: u64) -> Model {
     let mut m = Model::with_caps(SAVED_CAP, SAVED_CAP);
-    for s in tail_at(samples, t) {
+    for s in tail_at(samples, to, Some(from)) {
         m.ingest(&s);
     }
     m
@@ -215,7 +245,7 @@ fn snapshot_at(samples: &[Arc<Sample>], t: u64) -> Model {
 /// before `t` as a prefix so rates start at the left edge.
 fn history(samples: &[Arc<Sample>], t: u64, interval: u64) -> Model {
     let mut m = Model::with_caps(SAVED_CAP, SAVED_CAP);
-    for s in tail_at(samples, t) {
+    for s in tail_at(samples, t, None) {
         m.ingest(&s);
     }
     let from = upper(samples, t);
@@ -324,5 +354,47 @@ pub fn strip(ui: &mut Ui, s: &mut Saved, interval: u64) {
         && let Some(p) = resp.inner
     {
         s.set_cursor(p.x.round().max(0.0) as u64);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::proto::monitor;
+    use crate::sample::Times;
+
+    /// A sample at SystemTime `t` seconds.
+    fn at(t: u64, payload: Payload) -> Arc<Sample> {
+        Arc::new(Sample { times: Times { system: t, monotonic: t, receive: t }, payload })
+    }
+
+    /// CPU every second for 100 s; meminfo once, at 10 s.
+    fn session() -> Vec<Arc<Sample>> {
+        let mut v: Vec<_> = (0..=100)
+            .map(|t| {
+                let cpu = monitor::CpuStat { name: "cpu".into(), all: t as u32, usr: 0, sys: 0, iow: 0 };
+                at(t, Payload::SysProcStat(monitor::SysProcStat { cpu: Some(cpu), core: Vec::new() }))
+            })
+            .collect();
+        v.insert(11, at(10, Payload::SysProcMemInfo(monitor::SysProcMemInfo::default())));
+        v
+    }
+
+    #[test]
+    fn snapshot_shows_last_sample_in_interval() {
+        let s = session();
+        let m = snapshot_in(&s, 50, 60);
+        assert_eq!(m.cpu.as_ref().and_then(|c| c.cpu.as_ref()).map(|c| c.all), Some(60));
+        // meminfo has no sample in [50, 60]: left empty.
+        assert!(m.mem.is_none());
+        let m = snapshot_in(&s, 0, 20);
+        assert_eq!(m.cpu.as_ref().and_then(|c| c.cpu.as_ref()).map(|c| c.all), Some(20));
+        assert!(m.mem.is_some());
+    }
+
+    #[test]
+    fn interval_end_runs_to_session_end_for_all() {
+        assert_eq!(interval_end(40, 100, 10), 50);
+        assert_eq!(interval_end(40, 100, 0), 100);
     }
 }

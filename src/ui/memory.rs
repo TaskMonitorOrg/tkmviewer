@@ -28,15 +28,15 @@ pub fn show(ui: &mut Ui, v: &View) {
                     ui,
                     "mem_breakdown",
                     FILL,
-                    v.fast,
+                    win,
                     None,
                     "MiB",
                     vec![
-                        Series::new("available", color::green(), hm.mem_avail_mb.points_in(v.fast.src, v.fast.from, v.fast.to)),
-                        Series::new("cached", color::cyan(), hm.mem_cached_mb.points_in(v.fast.src, v.fast.from, v.fast.to)),
-                        Series::new("active", color::purple(), hm.mem_active_mb.points_in(v.fast.src, v.fast.from, v.fast.to)),
-                        Series::new("inactive", color::blue(), hm.mem_inactive_mb.points_in(v.fast.src, v.fast.from, v.fast.to)),
-                        Series::new("slab", color::orange(), hm.mem_slab_mb.points_in(v.fast.src, v.fast.from, v.fast.to)),
+                        Series::new("available", color::green(), hm.mem_avail_mb.points_in(win.src, win.from, win.to)),
+                        Series::new("cached", color::cyan(), hm.mem_cached_mb.points_in(win.src, win.from, win.to)),
+                        Series::new("active", color::purple(), hm.mem_active_mb.points_in(win.src, win.from, win.to)),
+                        Series::new("inactive", color::blue(), hm.mem_inactive_mb.points_in(win.src, win.from, win.to)),
+                        Series::new("slab", color::orange(), hm.mem_slab_mb.points_in(win.src, win.from, win.to)),
                     ],
                 );
             });

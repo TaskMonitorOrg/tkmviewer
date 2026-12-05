@@ -31,10 +31,12 @@ a session in a SQLite file that uses the same schema TkmReader writes.
 - **Saved sessions with a timeline.** When no live session is running, the
   session picker under the tabs opens any recorded session. A timeline strip
   shows CPU total over the whole session on the device's SystemTime; click or
-  drag it (or use the step buttons) to pick a point. Tables and meters show the
-  values at that point, and charts show the selected interval starting there.
-- Live CPU and memory charts always show the last 10 s; other live charts use
-  the window selector (10 s to the whole session). Live time axes can use
+  drag it (or use the step buttons) to pick a point. Charts show the selected
+  interval starting there, and tables and meters show each source's last
+  value in that interval.
+- Every chart shows exactly the interval picked in the top bar (10 s to 6 h,
+  or the whole session): live, the last interval up to the newest sample.
+  Tables and meters show the newest value of each source. Time axes can use
   device system time, device monotonic time or host receive time.
 
 ## Build and run

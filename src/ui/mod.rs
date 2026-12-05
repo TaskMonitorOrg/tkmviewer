@@ -99,9 +99,6 @@ impl Tab {
     }
 }
 
-/// Live CPU and memory charts always show this many seconds.
-const LIVE_FAST_SECS: f64 = 10.0;
-
 /// Plot windows offered in the top bar, in seconds (0 = whole session).
 const WINDOWS: [(u64, &str); 7] = [(10, "10 s"), (60, "1 min"), (300, "5 min"), (900, "15 min"), (3600, "1 h"), (21600, "6 h"), (0, "All")];
 
@@ -606,32 +603,28 @@ impl TkmApp {
         }
     }
 
-    /// Chart windows: (interval window, CPU/memory window).
+    /// The chart window every plot uses: one interval wide
+    /// ([`Settings::window_secs`]).
     ///
     /// # Returns
     ///
-    /// For a saved session both come from [`Saved::window`]. Live, the first
-    /// spans [`Settings::window_secs`] back from the newest sample (or from
-    /// the first sample until the session is that long), and the second
-    /// always spans [`LIVE_FAST_SECS`].
-    fn windows(&self) -> (PlotWindow, PlotWindow) {
+    /// For a saved session, [`Saved::window`]: the interval from the timeline
+    /// cursor. Live, the last interval up to the newest sample; while the
+    /// session is younger than the interval the left part stays empty, so
+    /// the width never changes. "All" (0) spans the whole session.
+    fn window(&self) -> PlotWindow {
         if let Some(s) = &self.saved {
-            let w = s.window(self.settings.window_secs, self.settings.time_source);
-            return (w, w);
+            return s.window(self.settings.window_secs, self.settings.time_source);
         }
         let m = &self.live;
         let src = self.settings.time_source;
         let to = m.now_x(src);
-        // Charts start at the first sample until the session is longer than
-        // the window, then scroll like htop/btop.
-        let first = m.first_times.map(|t| t.get(src) as f64).unwrap_or(to);
         let from = if self.settings.window_secs == 0 {
-            first
+            m.first_times.map(|t| t.get(src) as f64).unwrap_or(to).min(to - 10.0)
         } else {
-            (to - self.settings.window_secs as f64).max(first.min(to - 10.0))
+            to - self.settings.window_secs as f64
         };
-        let fast = PlotWindow { src, from: to - LIVE_FAST_SECS, to };
-        (PlotWindow { src, from, to }, fast)
+        PlotWindow { src, from, to }
     }
 
     /// Top bar: tabs, time source and window combo boxes, connect and
@@ -685,7 +678,7 @@ impl TkmApp {
                 let hint = if self.saved.is_some() {
                     "Charts show this long from the timeline point"
                 } else {
-                    "Chart window (live CPU and memory charts always show the last 10 s)"
+                    "Every chart shows this long, up to the newest sample"
                 };
                 egui::ComboBox::from_id_salt("window")
                     .selected_text(cur)
@@ -1093,14 +1086,14 @@ impl eframe::App for TkmApp {
         if let Some(s) = &mut self.saved {
             s.update(self.settings.window_secs, &ctx);
         }
-        let (win, fast) = self.windows();
+        let win = self.window();
         let tab = self.settings.tab;
         let mut open_row = None;
         let connected = self.is_connected();
         egui::CentralPanel::default().show(ui, |ui| {
             let v = match &self.saved {
-                Some(s) => View { now: &s.now, hist: &s.hist, win, fast },
-                None => View { now: &self.live, hist: &self.live, win, fast },
+                Some(s) => View { now: &s.now, hist: &s.hist, win },
+                None => View { now: &self.live, hist: &self.live, win },
             };
             match tab {
                 Tab::Overview => overview::show(ui, &v, &mut self.vs),
