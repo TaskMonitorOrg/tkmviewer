@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! Connect to a device without the GUI, record for N seconds, print a summary.
 //!
 //! ```text

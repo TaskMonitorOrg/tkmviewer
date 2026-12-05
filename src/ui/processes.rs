@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! htop-style process table with filter, sort, tree view and a detail pane.
 //!
 //! The detail pane of the selected process shows its CPU and memory history

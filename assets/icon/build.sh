@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Regenerates every icon file from the two SVG masters.
 # Needs rsvg-convert (librsvg) and python3; the .icns step needs macOS iconutil.
 #   tkmviewer.svg        full-bleed: window icon, Windows .ico, Linux, favicon

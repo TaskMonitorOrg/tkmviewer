@@ -1,11 +1,12 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 [Desktop Entry]
 Type=Application
 Name=TkmViewer
 GenericName=System Monitor
 Comment=Live viewer and recorder for TaskMonitor devices
-Exec=tkmviewer %F
-Icon=tkmviewer
+Exec=tkmviewer
+Icon=ro.tribootech.taskmonitor.viewer
 Terminal=false
 Categories=System;Monitor;Development;
 Keywords=taskmonitor;cpu;memory;process;monitor;
-StartupWMClass=tkmviewer
+StartupWMClass=ro.tribootech.taskmonitor.viewer

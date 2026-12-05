@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! TCP live-session client.
 //!
 //! Runs on its own thread and drives the TaskMonitor request/response flow:

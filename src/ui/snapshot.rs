@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! Developer aid: with TKMVIEWER_SNAPSHOT_DIR set, the app waits for live data,
 //! visits every tab, saves a PPM screenshot of each into that folder and quits.
 //!

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! Sessions stored in the SQLite database: browse, open, delete.
 //!
 //! Any database in the TkmReader schema can be opened (see

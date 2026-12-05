@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! Extended meminfo, VM counter rates and buddy allocator state.
 //!
 //! # See also

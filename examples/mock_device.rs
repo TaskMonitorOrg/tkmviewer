@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! A fake TaskMonitor device for trying TkmViewer without hardware.
 //!
 //! ```text

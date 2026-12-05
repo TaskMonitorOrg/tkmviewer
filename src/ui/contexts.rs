@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! Per-context (namespace group / cgroup) totals with history.
 //!
 //! TaskMonitor groups processes into contexts (for example containers); each row

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! egui application: top bar with tabs, session strip, the active view, and a
 //! status bar. All network and SQLite work runs on background threads; this
 //! module only drains their events and draws.

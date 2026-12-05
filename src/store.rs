@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! SQLite storage in the exact schema TkmReader writes (TkmReader 1.6.7,
 //! `Query::createTables`), so recorded sessions stay readable by TkmReader-era
 //! tools and the GTK TkmViewer.

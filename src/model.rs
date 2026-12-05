@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! In-memory model of one session: bounded time series for charts plus the
 //! latest snapshots for tables. Fed the same way from a live connection and
 //! from a saved session, so every view works for both.

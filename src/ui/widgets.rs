@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! Shared drawing helpers: btop-style boxes and meters, live time plots,
 //! and number formatting.
 //!

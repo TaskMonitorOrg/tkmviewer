@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! Jenkins one-at-a-time hash, as `tkm::jnkHsh` in LibTaskMonitor.
 //!
 //! TkmReader uses it for device hashes (address + port as decimal string),

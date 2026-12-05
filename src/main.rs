@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! tkmviewer [--db <file.db>] [[name@]host[:port]]
 //!
 //! Without a device argument the app opens the connect dialog (or the last

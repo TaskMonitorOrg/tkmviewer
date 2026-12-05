@@ -39,8 +39,9 @@ a session in a SQLite file that uses the same schema TkmReader writes.
 
 ## Build and run
 
-Needs Rust (edition 2024) and `protoc` on `PATH` (`brew install protobuf`,
-`apt install protobuf-compiler`).
+Needs Rust (edition 2024, via [rustup](https://rustup.rs)). `protoc` comes
+with the protoc-bin-vendored build dependency; set `PROTOC=/path/to/protoc`
+to use another one.
 
 ```bash
 cargo run --release -- board@192.168.1.10:3357
@@ -75,9 +76,10 @@ X11):
   drags the window. Windows and Linux keep their native title bars.
 - Rendering through wgpu (Metal, Direct3D 12 or Vulkan). Window size and
   position are restored on the next start.
-- Linux: the Wayland `app_id` is `tkmviewer`; install
-  `packaging/linux/tkmviewer.desktop` so the compositor shows the right name
-  and icon (see Icons below).
+- The application id is `ro.tribootech.taskmonitor.viewer`: the Flatpak id,
+  the macOS bundle identifier, the Wayland `app_id` and the X11 window class.
+  On Linux the desktop file of that name gives the window its name and icon
+  (see Packaging).
 
 `TKMVIEWER_THEME=light` or `dark` overrides the theme setting.
 
@@ -90,17 +92,10 @@ the `.icns`).
 
 - Window icon: embedded in the binary on every platform.
 - Windows: `tkmviewer.ico` is embedded in `tkmviewer.exe` by `build.rs`.
-- macOS: `tkmviewer.icns`, used by `cargo bundle` for `TkmViewer.app`.
-- Linux: install the PNGs into the hicolor theme next to the desktop file:
-
-  ```sh
-  for s in 16 24 32 48 64 128 256 512; do
-      install -Dm644 assets/icon/png/tkmviewer-$s.png \
-          ~/.local/share/icons/hicolor/${s}x${s}/apps/tkmviewer.png
-  done
-  install -Dm644 assets/icon/tkmviewer.svg ~/.local/share/icons/hicolor/scalable/apps/tkmviewer.svg
-  install -Dm644 packaging/linux/tkmviewer.desktop ~/.local/share/applications/tkmviewer.desktop
-  ```
+- macOS: `tkmviewer.icns`, copied into `TkmViewer.app` by
+  `packaging/macos/build-app.sh`.
+- Linux: the Flatpak installs the SVG and PNGs into the hicolor theme as
+  `ro.tribootech.taskmonitor.viewer`.
 - Web: `favicon.ico` (16, 32, 48) and `favicon.svg`.
 
 ### Trying it without a device
@@ -116,6 +111,172 @@ connects without the GUI, records for N seconds and prints a summary:
 ```bash
 cargo run --example headless_record -- 127.0.0.1:3357 10 out.db
 ```
+
+## Packaging
+
+Both packages run sandboxed with only what the app needs: outgoing TCP to
+TaskMonitor devices, and the database files. The default database lives in
+the app's own private folder; any other database is opened or created
+through the system file dialog, which grants access to the chosen file only.
+
+### macOS: app bundle
+
+```bash
+packaging/macos/build-app.sh
+```
+
+builds `target/macos/TkmViewer.app` for this Mac's architecture, unsigned.
+For one bundle that runs on both Apple silicon and Intel:
+
+```bash
+rustup target add aarch64-apple-darwin x86_64-apple-darwin
+packaging/macos/build-app.sh --universal
+```
+
+The bundle id is `ro.tribootech.taskmonitor.viewer`; `packaging/macos/Info.plist`
+is the template and `packaging/macos/TkmViewer.entitlements` holds the
+sandbox entitlements:
+
+| Entitlement | Why |
+| --- | --- |
+| `com.apple.security.app-sandbox` | App Sandbox on |
+| `com.apple.security.network.client` | outgoing TCP to devices |
+| `com.apple.security.files.user-selected.read-write` | databases picked in the open or save panel |
+
+Entitlements take effect only when the bundle is signed, so the unsigned
+bundle runs without the sandbox. In the sandbox the default database is in
+`~/Library/Containers/ro.tribootech.taskmonitor.viewer/Data/Library/Application Support/tkmviewer/`.
+
+#### Signing
+
+For local testing, sign ad hoc (no certificate needed). This applies the
+sandbox; the app runs on this Mac only:
+
+```bash
+codesign --force --sign - --options runtime \
+    --entitlements packaging/macos/TkmViewer.entitlements target/macos/TkmViewer.app
+```
+
+To distribute outside the Mac App Store you need an Apple Developer account
+and a "Developer ID Application" certificate in your keychain
+(`security find-identity -v -p codesigning` lists it):
+
+1. Sign with the hardened runtime and a secure timestamp:
+
+   ```bash
+   codesign --force --timestamp --options runtime \
+       --entitlements packaging/macos/TkmViewer.entitlements \
+       --sign "Developer ID Application: NAME (TEAMID)" target/macos/TkmViewer.app
+   codesign --verify --strict --verbose=2 target/macos/TkmViewer.app
+   ```
+
+2. Notarize, with an app-specific password or an App Store Connect API key
+   stored once by `xcrun notarytool store-credentials tkmviewer`:
+
+   ```bash
+   ditto -c -k --keepParent target/macos/TkmViewer.app target/macos/TkmViewer.zip
+   xcrun notarytool submit target/macos/TkmViewer.zip --keychain-profile tkmviewer --wait
+   xcrun stapler staple target/macos/TkmViewer.app
+   spctl --assess --type execute --verbose target/macos/TkmViewer.app
+   ```
+
+3. Ship the stapled app, for example in a disk image:
+
+   ```bash
+   hdiutil create -volname TkmViewer -srcfolder target/macos/TkmViewer.app \
+       -ov -format UDZO target/macos/TkmViewer.dmg
+   ```
+
+   Sign and notarize the `.dmg` the same way if you distribute it.
+
+References: [Signing Mac software with Developer ID](https://developer.apple.com/developer-id/),
+[Notarizing macOS software](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution),
+[App Sandbox](https://developer.apple.com/documentation/security/app-sandbox).
+
+### Linux: Flatpak
+
+Linux is supported as a Flatpak. Install the tools and the Flathub remote:
+
+```bash
+sudo apt install flatpak flatpak-builder     # Fedora: sudo dnf install flatpak flatpak-builder
+flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+pipx install "git+https://github.com/flatpak/flatpak-builder-tools.git#subdirectory=cargo"
+```
+
+The last line installs `flatpak-cargo-generator`. Flatpak builds run
+offline, so it turns `Cargo.lock` into a list of crate downloads
+(`packaging/linux/generated-cargo-sources.json`, not committed). Then build
+and install for the current user:
+
+```bash
+packaging/linux/build-flatpak.sh
+flatpak run ro.tribootech.taskmonitor.viewer
+```
+
+`build-flatpak.sh --bundle` also writes a single-file bundle,
+`target/ro.tribootech.taskmonitor.viewer.flatpak`, which installs elsewhere
+with `flatpak install --user ro.tribootech.taskmonitor.viewer.flatpak`.
+`flatpak-builder` downloads the freedesktop 25.08 runtime, SDK and Rust
+extension the first time.
+
+The manifest is `packaging/linux/ro.tribootech.taskmonitor.viewer.yml`,
+with the desktop file and AppStream metadata next to it. Sandbox
+permissions:
+
+| Permission | Why |
+| --- | --- |
+| `--socket=wayland`, `--socket=fallback-x11`, `--share=ipc` | the window |
+| `--device=dri` | GPU rendering (wgpu over Vulkan) |
+| `--share=network` | TCP to devices (Flatpak has no finer network permission) |
+
+There is no filesystem permission. The default database is in
+`~/.var/app/ro.tribootech.taskmonitor.viewer/data/tkmviewer/`, and other
+databases go through the file chooser portal. Inside the sandbox the app
+cannot read the host's GNOME or KDE accent color, so it uses the default
+accent.
+
+References: [Flatpak manifests](https://docs.flatpak.org/en/latest/manifests.html),
+[Sandbox permissions](https://docs.flatpak.org/en/latest/sandbox-permissions.html),
+[flatpak-cargo-generator](https://github.com/flatpak/flatpak-builder-tools/tree/master/cargo).
+
+### Windows
+
+Not tested yet. Build on Windows 10 or 11 with the MSVC Rust toolchain
+(rustup's default there; it needs the Visual Studio Build Tools with the
+"Desktop development with C++" workload):
+
+```powershell
+cargo build --release
+```
+
+`target\release\tkmviewer.exe` is self-contained: the icon and version
+information are embedded by `build.rs`, SQLite is compiled in, and rendering
+uses Direct3D 12. It needs no installer:
+
+- **Portable zip:** put `tkmviewer.exe`, `COPYING` and `README.md` in a zip.
+  Settings and the default database go to `%APPDATA%\tkmviewer\`.
+- **MSI installer** with [cargo-wix](https://github.com/volks73/cargo-wix)
+  (needs the [WiX Toolset](https://wixtoolset.org) 3.x):
+
+  ```powershell
+  cargo install cargo-wix
+  cargo wix init      # once: writes wix\main.wxs; commit it
+  cargo wix           # target\wix\tkmviewer-<version>-x86_64.msi
+  ```
+
+  In `wix\main.wxs`, set the product name to TkmViewer and add a Start menu
+  shortcut. `cargo wix init` reads the license from `Cargo.toml` and turns
+  COPYING into the license page.
+
+- **Signing:** with a code signing certificate, sign the exe before
+  packaging and the MSI after, so SmartScreen shows a publisher:
+
+  ```powershell
+  signtool sign /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 /a target\release\tkmviewer.exe
+  ```
+
+A plain exe or MSI is not sandboxed on Windows; the app runs with the
+user's rights.
 
 ## Layout
 
@@ -191,3 +352,11 @@ it shares the crate name with the library; read them in the source.
   screenshot of each and quit (used for UI checks).
   `TKMVIEWER_SNAPSHOT_SIZE=WxH` sets the window size and
   `TKMVIEWER_SNAPSHOT_SETTINGS=1` opens the settings window for the shots.
+
+## License
+
+TkmViewer is free software, licensed under the GNU General Public License,
+version 3 or (at your option) any later version; see [COPYING](COPYING).
+Each source file carries an SPDX header (`SPDX-License-Identifier:
+GPL-3.0-or-later`). The `.proto` schemas in `proto/` are vendored from
+LibTaskMonitor and keep its MIT license.

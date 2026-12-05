@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! Saved-session playback: all samples of the session sorted by SystemTime,
 //! a timeline strip of CPU total over the whole session, and a cursor.
 //!

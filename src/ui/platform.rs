@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! Native look per platform (macOS, Windows, Linux on Wayland or X11):
 //! window options, the system UI and monospace fonts, the OS accent color,
 //! light/dark following the OS, and widget metrics close to each platform's
@@ -23,9 +25,12 @@ use egui::{Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId,
 
 use super::widgets::color;
 
-/// Application id: Wayland `app_id` (matches `tkmviewer.desktop`) and the
-/// Windows/X11 window class.
-pub const APP_ID: &str = "tkmviewer";
+/// Application id in reverse-domain form: the Flatpak id, the macOS bundle
+/// identifier, the Wayland `app_id` and the X11 window class. It must match
+/// the desktop file name (`packaging/linux/ro.tribootech.taskmonitor.viewer.desktop`)
+/// so the compositor shows the right name and icon. eframe also names the
+/// folder of the saved window state after it.
+pub const APP_ID: &str = "ro.tribootech.taskmonitor.viewer";
 
 /// Host platform families with their own look.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! btop-like dashboard: CPU, memory, pressure, top processes, disks, events.
 //!
 //! Three rows of boxes split the window height; the CPU and memory charts

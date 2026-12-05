@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! TkmViewer: live viewer and recorder for TaskMonitor devices.
 //!
 //! Layers, from the wire up:

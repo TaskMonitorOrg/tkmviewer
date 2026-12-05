@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! A decoded `monitor::Data` message: typed payload plus its three timestamps.
 //!
 //! Every sample TaskMonitor sends is a `Data` message whose payload is a

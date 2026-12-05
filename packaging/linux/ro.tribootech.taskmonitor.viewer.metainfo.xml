@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SPDX-License-Identifier: CC0-1.0 -->
+<component type="desktop-application">
+  <id>ro.tribootech.taskmonitor.viewer</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-or-later</project_license>
+  <name>TkmViewer</name>
+  <summary>Live viewer and recorder for TaskMonitor devices</summary>
+  <developer id="ro.tribootech">
+    <name>TaskMonitor project</name>
+  </developer>
+  <description>
+    <p>
+      TkmViewer connects to a TaskMonitor device over TCP, shows its data live
+      and records every connection as a session in a SQLite database that
+      uses the TkmReader schema.
+    </p>
+    <ul>
+      <li>Overview with CPU, memory, pressure, top processes, disks and process events</li>
+      <li>Sortable process and context tables with history</li>
+      <li>Memory, disk and wireless details</li>
+      <li>Recorded sessions with a timeline to browse them later</li>
+    </ul>
+  </description>
+  <launchable type="desktop-id">ro.tribootech.taskmonitor.viewer.desktop</launchable>
+  <url type="homepage">https://gitlab.com/taskmonitor/tkmviewer-rs</url>
+  <url type="bugtracker">https://gitlab.com/taskmonitor/tkmviewer-rs/-/issues</url>
+  <provides>
+    <binary>tkmviewer</binary>
+  </provides>
+  <categories>
+    <category>System</category>
+    <category>Monitor</category>
+  </categories>
+  <content_rating type="oars-1.1"/>
+  <releases>
+    <release version="2.0.0~alpha.1" date="2026-12-05"/>
+  </releases>
+</component>

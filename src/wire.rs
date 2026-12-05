@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! Envelope framing used by LibTaskMonitor's EnvelopeWriter / EnvelopeReader.
 //!
 //! A frame is `varint32(N) | N bytes of Envelope | padding`, and is exactly

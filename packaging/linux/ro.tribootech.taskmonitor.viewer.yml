@@ -1,0 +1,52 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# Flatpak manifest for TkmViewer. Build it with packaging/linux/build-flatpak.sh
+# (see README.md, "Linux: Flatpak").
+id: ro.tribootech.taskmonitor.viewer
+runtime: org.freedesktop.Platform
+runtime-version: '25.08'
+sdk: org.freedesktop.Sdk
+sdk-extensions:
+  - org.freedesktop.Sdk.Extension.rust-stable
+command: tkmviewer
+finish-args:
+  # Display: Wayland, with X11 only where Wayland is not available.
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --share=ipc
+  # GPU rendering (wgpu over Vulkan).
+  - --device=dri
+  # TCP connections to TaskMonitor devices.
+  - --share=network
+  # No --filesystem: the default database lives in the app's own data folder
+  # (~/.var/app/ro.tribootech.taskmonitor.viewer/data/tkmviewer/), and other
+  # databases are opened or created through the file chooser portal, which
+  # grants access to the chosen file only.
+build-options:
+  append-path: /usr/lib/sdk/rust-stable/bin
+  env:
+    CARGO_HOME: /run/build/tkmviewer/cargo
+    CARGO_NET_OFFLINE: 'true'
+modules:
+  - name: tkmviewer
+    buildsystem: simple
+    build-commands:
+      - cargo --offline build --release --locked
+      - install -Dm755 target/release/tkmviewer /app/bin/tkmviewer
+      - install -Dm644 packaging/linux/ro.tribootech.taskmonitor.viewer.desktop /app/share/applications/ro.tribootech.taskmonitor.viewer.desktop
+      - install -Dm644 packaging/linux/ro.tribootech.taskmonitor.viewer.metainfo.xml /app/share/metainfo/ro.tribootech.taskmonitor.viewer.metainfo.xml
+      - install -Dm644 assets/icon/tkmviewer.svg /app/share/icons/hicolor/scalable/apps/ro.tribootech.taskmonitor.viewer.svg
+      - |
+        for s in 16 24 32 48 64 128 256 512; do
+          install -Dm644 assets/icon/png/tkmviewer-$s.png /app/share/icons/hicolor/${s}x${s}/apps/ro.tribootech.taskmonitor.viewer.png
+        done
+    sources:
+      - type: dir
+        path: ../..
+        skip:
+          - target
+          - .flatpak-builder
+          - packaging/linux/generated-cargo-sources.json
+      # Crates for the offline build, generated from Cargo.lock by
+      # build-flatpak.sh with flatpak-cargo-generator.
+      - generated-cargo-sources.json

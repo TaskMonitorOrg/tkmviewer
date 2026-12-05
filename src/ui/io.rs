@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! Per-disk I/O rates and wireless link quality.
 //!
 //! # See also

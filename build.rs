@@ -1,18 +1,24 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! Build script.
 //!
 //! Generates Rust types from the TaskMonitor protobuf schemas vendored from
 //! LibTaskMonitor v1.1.3 (`proto/*.proto`) with prost-build; they land in
-//! `$OUT_DIR` and are included by `src/proto.rs`. Requires `protoc` on `PATH`
-//! or in `$PROTOC`. On Windows it also embeds `assets/icon/tkmviewer.ico`
-//! in the executable with winresource.
+//! `$OUT_DIR` and are included by `src/proto.rs`. `protoc` comes from
+//! `$PROTOC` when set, else from the protoc-bin-vendored crate, so no
+//! separate install is needed (also inside the offline Flatpak build). On
+//! Windows it also embeds `assets/icon/tkmviewer.ico` in the executable with
+//! winresource.
 //!
-//! See also: <https://docs.rs/prost-build>, <https://docs.rs/winresource>.
+//! See also: <https://docs.rs/prost-build>, <https://docs.rs/protoc-bin-vendored>,
+//! <https://docs.rs/winresource>.
 
 /// Compiles the `.proto` files and, for Windows targets, the icon resource.
 ///
 /// # Panics
 ///
-/// When `protoc` is missing or a schema does not compile, and when the
+/// When no `protoc` is available for the build host (set `$PROTOC`), when a
+/// schema does not compile, and when the
 /// Windows resource cannot be compiled.
 fn main() {
     let protos = [
@@ -24,7 +30,12 @@ fn main() {
     for p in &protos {
         println!("cargo:rerun-if-changed={p}");
     }
+    println!("cargo:rerun-if-env-changed=PROTOC");
     let mut cfg = prost_build::Config::new();
+    if std::env::var_os("PROTOC").is_none() {
+        let protoc = protoc_bin_vendored::protoc_bin_path().expect("no vendored protoc for this host; set PROTOC");
+        cfg.protoc_executable(protoc);
+    }
     // google.protobuf.Any maps to prost_types::Any by default.
     cfg.compile_protos(&protos, &["proto/"])
         .expect("failed to compile TaskMonitor .proto files (is protoc installed?)");
