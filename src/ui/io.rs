@@ -43,29 +43,31 @@ pub fn show(ui: &mut Ui, v: &View) {
                 ui.label(RichText::new("No disk statistics yet.").color(color::dim()));
                 return;
             }
-            egui::Grid::new("disks").num_columns(10).striped(true).spacing([18.0, 3.0]).show(ui, |ui| {
-                for h in ["Device", "Major:Minor", "Busy", "Reads/s", "Writes/s", "In flight", "Reads", "Writes", "Read ms", "Write ms"] {
-                    ui.label(RichText::new(h).strong().color(color::dim()));
-                }
-                ui.end_row();
-                let mut by_name: Vec<_> = m.disks.iter().collect();
-                by_name.sort_by(|a, b| a.0.cmp(b.0));
-                for (name, d) in by_name {
-                    let e = &d.latest;
-                    ui.label(RichText::new(name).monospace());
-                    ui.label(RichText::new(format!("{}:{}", e.node_major, e.node_minor)).monospace().color(color::dim()));
-                    ui.horizontal(|ui| {
+            let mut by_name: Vec<_> = m.disks.iter().collect();
+            by_name.sort_by(|a, b| a.0.cmp(b.0));
+            let headers = ["Device", "Major:Minor", "Busy", "Reads/s", "Writes/s", "In flight", "Reads", "Writes", "Read ms", "Write ms"];
+            w::stretch_table(ui, "disks", &headers, headers.len(), by_name.len(), None, |ui, r, c| {
+                let (name, d) = by_name[r];
+                let e = &d.latest;
+                let mono = |ui: &mut Ui, t: String| {
+                    ui.label(RichText::new(t).monospace());
+                };
+                match c {
+                    0 => mono(ui, name.clone()),
+                    1 => {
+                        ui.label(RichText::new(format!("{}:{}", e.node_major, e.node_minor)).monospace().color(color::dim()));
+                    }
+                    2 => {
                         w::bar(ui, 60.0, 8.0, d.busy_pct);
-                        ui.label(RichText::new(format!("{:.0}%", d.busy_pct)).monospace());
-                    });
-                    ui.label(RichText::new(w::fmt_count(d.reads_ps)).monospace());
-                    ui.label(RichText::new(w::fmt_count(d.writes_ps)).monospace());
-                    ui.label(RichText::new(e.io_in_progress.to_string()).monospace());
-                    ui.label(RichText::new(w::fmt_count(e.reads_completed as f64)).monospace());
-                    ui.label(RichText::new(w::fmt_count(e.writes_completed as f64)).monospace());
-                    ui.label(RichText::new(w::fmt_count(e.reads_spent_ms as f64)).monospace());
-                    ui.label(RichText::new(w::fmt_count(e.writes_spent_ms as f64)).monospace());
-                    ui.end_row();
+                        mono(ui, format!("{:.0}%", d.busy_pct));
+                    }
+                    3 => mono(ui, w::fmt_count(d.reads_ps)),
+                    4 => mono(ui, w::fmt_count(d.writes_ps)),
+                    5 => mono(ui, e.io_in_progress.to_string()),
+                    6 => mono(ui, w::fmt_count(e.reads_completed as f64)),
+                    7 => mono(ui, w::fmt_count(e.writes_completed as f64)),
+                    8 => mono(ui, w::fmt_count(e.reads_spent_ms as f64)),
+                    _ => mono(ui, w::fmt_count(e.writes_spent_ms as f64)),
                 }
             });
         });

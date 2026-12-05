@@ -177,6 +177,51 @@ pub fn panel_h<R>(ui: &mut Ui, title: &str, height: f32, add: impl FnOnce(&mut U
         .inner
 }
 
+/// Table whose first column takes the spare width while the other columns
+/// keep the width of their content. `max_h` makes the rows scroll inside
+/// that height; without it the table is as tall as its rows.
+pub fn stretch_table(
+    ui: &mut Ui,
+    id: &str,
+    headers: &[&str],
+    cols: usize,
+    rows: usize,
+    max_h: Option<f32>,
+    mut cell: impl FnMut(&mut Ui, usize, usize),
+) {
+    use egui_extras::{Column, TableBuilder};
+    let mut t = TableBuilder::new(ui)
+        .id_salt(id)
+        .striped(true)
+        .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
+        .column(Column::remainder().at_least(60.0).clip(true))
+        .columns(Column::auto(), cols.saturating_sub(1));
+    t = match max_h {
+        Some(h) => t.max_scroll_height(h).auto_shrink([false, true]),
+        None => t.vscroll(false),
+    };
+    let body = |body: egui_extras::TableBody<'_>| {
+        body.rows(20.0, rows, |mut row| {
+            let r = row.index();
+            for c in 0..cols {
+                row.col(|ui| cell(ui, r, c));
+            }
+        });
+    };
+    if headers.is_empty() {
+        t.body(body);
+    } else {
+        t.header(22.0, |mut h| {
+            for c in 0..cols {
+                h.col(|ui| {
+                    ui.label(RichText::new(headers.get(c).copied().unwrap_or("")).strong().color(color::dim()));
+                });
+            }
+        })
+        .body(body);
+    }
+}
+
 /// Horizontal meter with a label on the left and value text on the right.
 pub fn meter(ui: &mut Ui, label: &str, pct: f64, value: &str) {
     const LABEL_W: f32 = 64.0;
@@ -257,6 +302,7 @@ pub fn time_plot(ui: &mut Ui, id: &str, height: f32, win: PlotWindow, y_max: Opt
         .fold(0.0_f64, f64::max);
     let top = y_max.unwrap_or_else(|| nice_ceil(auto_max.max(1e-9) * 1.1));
     let height = if height <= FILL { ui.available_height().max(40.0) } else { height };
+    let ui_text_h = ui.text_style_height(&egui::TextStyle::Body);
     Plot::new(id)
         .height(height)
         .legend(Legend::default().position(Corner::LeftTop).background_alpha(0.6))
@@ -268,7 +314,7 @@ pub fn time_plot(ui: &mut Ui, id: &str, height: f32, win: PlotWindow, y_max: Opt
         .show_x(false)
         .y_axis_min_width(36.0)
         .x_axis_formatter(move |m: GridMark, _r| fmt_axis_time(src, m.value))
-        .y_axis_formatter(move |m: GridMark, _r| fmt_axis_value(m.value, unit))
+        .y_axis_formatter(move |m: GridMark, _r| if m.value < 0.0 { String::new() } else { fmt_axis_value(m.value, unit) })
         .label_formatter(move |pos: &HoverPosition<'_>| {
             Some(match pos {
                 HoverPosition::NearDataPoint { plot_name, position, .. } => format!(
@@ -281,7 +327,11 @@ pub fn time_plot(ui: &mut Ui, id: &str, height: f32, win: PlotWindow, y_max: Opt
         })
         .show(ui, |pui| {
             pui.set_plot_bounds_x(win.from..=win.to.max(win.from + 1.0));
-            pui.set_plot_bounds_y(0.0..=top);
+            // Tick labels are centred on their grid line, so the bottom one
+            // would hang into the time axis and collide with the first time
+            // label. Leave room for half a label below zero.
+            let pad = top * (ui_text_h / 2.0 + 2.0) as f64 / (height - 24.0).max(20.0) as f64;
+            pui.set_plot_bounds_y(-pad..=top);
             for s in series {
                 let mut line = Line::new(s.name, PlotPoints::from(s.pts)).color(s.color).width(1.5);
                 if s.fill {

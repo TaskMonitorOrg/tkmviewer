@@ -2,7 +2,6 @@
 
 use egui::{RichText, Ui};
 
-use super::processes::kv;
 use super::widgets::{self as w, FILL, Series, View, color, panel_h, time_plot};
 use crate::model::{VM_FIELDS, vm_values};
 
@@ -58,29 +57,32 @@ pub fn show(ui: &mut Ui, v: &View) {
                     ui.label(RichText::new("No data").color(color::dim()));
                     return;
                 };
-                egui::Grid::new("meminfo").num_columns(2).striped(true).spacing([16.0, 2.0]).show(ui, |ui| {
-                    for (k, v) in [
-                        ("MemTotal", mem.mem_total),
-                        ("MemFree", mem.mem_free),
-                        ("MemAvailable", mem.mem_available),
-                        ("Cached", mem.mem_cached),
-                        ("Active", mem.active),
-                        ("Inactive", mem.inactive),
-                        ("Slab", mem.slab),
-                        ("KReclaimable", mem.kreclaimable),
-                        ("SReclaimable", mem.sreclaimable),
-                        ("SUnreclaim", mem.sunreclaim),
-                        ("KernelStack", mem.kernel_stack),
-                        ("SwapTotal", mem.swap_total),
-                        ("SwapFree", mem.swap_free),
-                        ("SwapCached", mem.swap_cached),
-                        ("CmaTotal", mem.cma_total),
-                        ("CmaFree", mem.cma_free),
-                    ] {
-                        kv(ui, k, w::fmt_kb(v));
+                let rows = [
+                    ("MemTotal", w::fmt_kb(mem.mem_total)),
+                    ("MemFree", w::fmt_kb(mem.mem_free)),
+                    ("MemAvailable", w::fmt_kb(mem.mem_available)),
+                    ("Cached", w::fmt_kb(mem.mem_cached)),
+                    ("Active", w::fmt_kb(mem.active)),
+                    ("Inactive", w::fmt_kb(mem.inactive)),
+                    ("Slab", w::fmt_kb(mem.slab)),
+                    ("KReclaimable", w::fmt_kb(mem.kreclaimable)),
+                    ("SReclaimable", w::fmt_kb(mem.sreclaimable)),
+                    ("SUnreclaim", w::fmt_kb(mem.sunreclaim)),
+                    ("KernelStack", w::fmt_kb(mem.kernel_stack)),
+                    ("SwapTotal", w::fmt_kb(mem.swap_total)),
+                    ("SwapFree", w::fmt_kb(mem.swap_free)),
+                    ("SwapCached", w::fmt_kb(mem.swap_cached)),
+                    ("CmaTotal", w::fmt_kb(mem.cma_total)),
+                    ("CmaFree", w::fmt_kb(mem.cma_free)),
+                    ("Available %", format!("{}%", mem.mem_percent)),
+                    ("Swap free %", format!("{}%", mem.swap_percent)),
+                ];
+                w::stretch_table(ui, "meminfo", &["Field", "Value"], 2, rows.len(), None, |ui, r, c| {
+                    if c == 0 {
+                        ui.label(RichText::new(rows[r].0).color(color::dim()));
+                    } else {
+                        ui.label(RichText::new(&rows[r].1).monospace());
                     }
-                    kv(ui, "Available %", format!("{}%", mem.mem_percent));
-                    kv(ui, "Swap free %", format!("{}%", mem.swap_percent));
                 });
             });
             panel_h(&mut c[1], "/proc/vmstat", table_row, |ui| {
@@ -89,20 +91,16 @@ pub fn show(ui: &mut Ui, v: &View) {
                     return;
                 };
                 let vals = vm_values(vm);
-                egui::ScrollArea::vertical().id_salt("vm").max_height(ui.available_height()).show(ui, |ui| {
-                    egui::Grid::new("vmstat").num_columns(3).striped(true).spacing([16.0, 2.0]).show(ui, |ui| {
-                        for hd in ["Counter", "Total", "Rate/s"] {
-                            ui.label(RichText::new(hd).strong().color(color::dim()));
-                        }
-                        ui.end_row();
-                        for k in 0..32 {
-                            ui.label(RichText::new(VM_FIELDS[k]).monospace());
-                            ui.label(RichText::new(w::fmt_count(vals[k] as f64)).monospace());
+                let h = ui.available_height() - 22.0;
+                w::stretch_table(ui, "vmstat", &["Counter", "Total", "Rate/s"], 3, 32, Some(h), |ui, k, c| {
+                    match c {
+                        0 => ui.label(RichText::new(VM_FIELDS[k]).monospace()),
+                        1 => ui.label(RichText::new(w::fmt_count(vals[k] as f64)).monospace()),
+                        _ => {
                             let r = m.vm_rates[k];
-                            ui.label(RichText::new(w::fmt_count(r)).monospace().color(if r > 0.0 { color::yellow() } else { color::dim() }));
-                            ui.end_row();
+                            ui.label(RichText::new(w::fmt_count(r)).monospace().color(if r > 0.0 { color::yellow() } else { color::dim() }))
                         }
-                    });
+                    };
                 });
             });
             panel_h(&mut c[2], "/proc/buddyinfo (free blocks per order)", table_row, |ui| {
@@ -110,24 +108,17 @@ pub fn show(ui: &mut Ui, v: &View) {
                     ui.label(RichText::new("No data").color(color::dim()));
                     return;
                 }
-                egui::ScrollArea::horizontal().id_salt("buddy").show(ui, |ui| {
-                    let orders = m.buddy.iter().map(|b| b.data.split_whitespace().count()).max().unwrap_or(0);
-                    egui::Grid::new("buddy").num_columns(orders + 2).striped(true).spacing([10.0, 2.0]).show(ui, |ui| {
-                        ui.label(RichText::new("Node").strong().color(color::dim()));
-                        ui.label(RichText::new("Zone").strong().color(color::dim()));
-                        for o in 0..orders {
-                            ui.label(RichText::new(o.to_string()).strong().color(color::dim()));
-                        }
-                        ui.end_row();
-                        for b in &m.buddy {
-                            ui.label(RichText::new(&b.name).monospace());
-                            ui.label(RichText::new(&b.zone).monospace());
-                            for v in b.data.split_whitespace() {
-                                ui.label(RichText::new(v).monospace());
-                            }
-                            ui.end_row();
-                        }
-                    });
+                let orders = m.buddy.iter().map(|b| b.data.split_whitespace().count()).max().unwrap_or(0);
+                let order_names: Vec<String> = (0..orders).map(|o| o.to_string()).collect();
+                let headers: Vec<&str> = ["Node", "Zone"].into_iter().chain(order_names.iter().map(String::as_str)).collect();
+                w::stretch_table(ui, "buddy", &headers, orders + 2, m.buddy.len(), None, |ui, r, c| {
+                    let b = &m.buddy[r];
+                    let t = match c {
+                        0 => b.name.as_str(),
+                        1 => b.zone.as_str(),
+                        n => b.data.split_whitespace().nth(n - 2).unwrap_or(""),
+                    };
+                    ui.label(RichText::new(t).monospace());
                 });
             });
         });
