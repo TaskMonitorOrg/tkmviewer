@@ -91,17 +91,12 @@ pub fn show(ui: &mut Ui, v: &View, st: &mut State) {
     TableBuilder::new(ui)
         .max_scroll_height(table_h)
         .striped(true)
-        .resizable(true)
+        .cell_margin(w::TABLE_CELL_MARGIN)
         .sense(egui::Sense::click())
         .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
-        .column(Column::initial(240.0).at_least(80.0).clip(true))
-        .column(Column::initial(150.0).at_least(80.0))
-        .column(Column::initial(110.0))
-        .column(Column::initial(120.0))
-        .column(Column::initial(100.0))
-        .column(Column::initial(100.0))
-        .column(Column::initial(70.0))
-        .column(Column::remainder())
+        // The context name takes the spare width; the rest fit their content.
+        .column(Column::remainder().at_least(80.0).clip(true))
+        .columns(Column::auto(), 7)
         .header(22.0, |mut h| {
             for (label, col) in [
                 ("Context", Col::Name),

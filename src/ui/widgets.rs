@@ -178,11 +178,29 @@ pub fn panel_h<R>(ui: &mut Ui, title: &str, height: f32, add: impl FnOnce(&mut U
 }
 
 /// Table whose first column takes the spare width while the other columns
-/// keep the width of their content. `max_h` makes the rows scroll inside
+/// keep the width of their content (see `stretch_table_at`). `max_h` makes the rows scroll inside
 /// that height; without it the table is as tall as its rows.
 pub fn stretch_table(
     ui: &mut Ui,
     id: &str,
+    headers: &[&str],
+    cols: usize,
+    rows: usize,
+    max_h: Option<f32>,
+    cell: impl FnMut(&mut Ui, usize, usize),
+) {
+    stretch_table_at(ui, id, 0, headers, cols, rows, max_h, cell);
+}
+
+/// Table cell padding: 14 pt between columns (egui's default is 8).
+pub const TABLE_CELL_MARGIN: Margin = Margin::symmetric(7, 2);
+
+/// Like `stretch_table`, with column `stretch` taking the spare width.
+#[allow(clippy::too_many_arguments)]
+pub fn stretch_table_at(
+    ui: &mut Ui,
+    id: &str,
+    stretch: usize,
     headers: &[&str],
     cols: usize,
     rows: usize,
@@ -193,9 +211,11 @@ pub fn stretch_table(
     let mut t = TableBuilder::new(ui)
         .id_salt(id)
         .striped(true)
+        .cell_margin(TABLE_CELL_MARGIN)
         .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
+        .columns(Column::auto(), stretch.min(cols))
         .column(Column::remainder().at_least(60.0).clip(true))
-        .columns(Column::auto(), cols.saturating_sub(1));
+        .columns(Column::auto(), cols.saturating_sub(stretch + 1));
     t = match max_h {
         Some(h) => t.max_scroll_height(h).auto_shrink([false, true]),
         None => t.vscroll(false),

@@ -148,23 +148,20 @@ fn top_procs_box(ui: &mut Ui, m: &Model, h: f32) {
     panel_h(ui, &format!("Top processes ({} total)", m.procs.len()), h, |ui| {
         let mut v: Vec<_> = m.procs.iter().collect();
         v.sort_by(|a, b| b.cpu_percent.cmp(&a.cpu_percent).then(b.mem_rss.cmp(&a.mem_rss)));
-        // As many rows as fit in the box (header row included).
-        let text_h = ui.text_style_height(&egui::TextStyle::Monospace).max(ui.text_style_height(&egui::TextStyle::Body));
-        let row_h = text_h.max(ui.spacing().interact_size.y) + 2.0;
-        let rows = ((ui.available_height() / row_h).floor() as usize).saturating_sub(1).max(1);
-        egui::Grid::new("top_procs").striped(true).num_columns(5).spacing([12.0, 2.0]).min_row_height(text_h.max(ui.spacing().interact_size.y)).show(ui, |ui| {
-            for hdr in ["PID", "Name", "Context", "CPU%", "RSS"] {
-                ui.label(RichText::new(hdr).strong().color(color::dim()));
-            }
-            ui.end_row();
-            for p in v.into_iter().take(rows) {
-                ui.label(RichText::new(p.pid.to_string()).monospace().color(color::dim()));
-                ui.label(RichText::new(&p.comm).monospace().color(color::title()));
-                ui.label(RichText::new(&p.ctx_name).monospace().color(color::dim()));
-                ui.label(RichText::new(format!("{:>3}", p.cpu_percent)).monospace().color(w::load_text_color(p.cpu_percent as f64)));
-                ui.label(RichText::new(w::fmt_kb(p.mem_rss)).monospace().color(color::title()));
-                ui.end_row();
-            }
+        // As many rows as fit under the header (table rows are 20 pt).
+        let row_h = 20.0 + ui.spacing().item_spacing.y;
+        let rows = (((ui.available_height() - 22.0 - ui.spacing().item_spacing.y) / row_h).floor() as usize).max(1);
+        let v: Vec<_> = v.into_iter().take(rows).collect();
+        w::stretch_table_at(ui, "top_procs", 1, &["PID", "Name", "Context", "CPU%", "RSS"], 5, v.len(), None, |ui, r, c| {
+            let p = v[r];
+            let t = match c {
+                0 => RichText::new(p.pid.to_string()).color(color::dim()),
+                1 => RichText::new(&p.comm).color(color::title()),
+                2 => RichText::new(&p.ctx_name).color(color::dim()),
+                3 => RichText::new(format!("{:>3}", p.cpu_percent)).color(w::load_text_color(p.cpu_percent as f64)),
+                _ => RichText::new(w::fmt_kb(p.mem_rss)).color(color::title()),
+            };
+            ui.label(t.monospace());
         });
     });
 }
