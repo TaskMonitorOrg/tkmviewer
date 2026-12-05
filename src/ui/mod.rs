@@ -23,6 +23,7 @@
 //! - egui immediate mode: <https://docs.rs/egui>
 //! - eframe application lifecycle: <https://docs.rs/eframe/latest/eframe/trait.App.html>
 
+mod about;
 mod contexts;
 mod io;
 mod memory;
@@ -334,6 +335,14 @@ pub struct TkmApp {
     show_settings: bool,
     /// The sessions window is open.
     show_sessions: bool,
+    /// The About window is open.
+    show_about: bool,
+    /// Application icon for the About window, loaded when first shown.
+    about_icon: Option<egui::TextureHandle>,
+    /// The macOS About menu item opens [`Self::about_window`] (see
+    /// `about::menu`); tried every frame until it succeeds.
+    #[cfg(target_os = "macos")]
+    about_menu_done: bool,
     /// Recent messages: (host time, text, is error); at most 200.
     log: VecDeque<(u64, String, bool)>,
     /// Per-view UI state.
@@ -413,6 +422,10 @@ impl TkmApp {
             show_connect: false,
             show_settings: std::env::var_os("TKMVIEWER_SNAPSHOT_SETTINGS").is_some(),
             show_sessions: std::env::var_os("TKMVIEWER_SNAPSHOT_SESSIONS").is_some(),
+            show_about: std::env::var_os("TKMVIEWER_SNAPSHOT_ABOUT").is_some(),
+            about_icon: None,
+            #[cfg(target_os = "macos")]
+            about_menu_done: false,
             log: VecDeque::new(),
             vs: ViewState::default(),
             tour: snapshot::Tour::from_env(),
@@ -1161,14 +1174,57 @@ impl TkmApp {
                     .color(color::dim()),
             );
             ui.add_space(8.0);
+            let mut about = false;
+            ui.horizontal(|ui| {
+                about = ui.button("About TkmViewer…").clicked();
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.button("Done").clicked() {
+                        ui.close();
+                    }
+                });
+            });
+            if about {
+                self.show_about = true;
+                ui.close();
+            }
+        });
+        if modal.should_close() {
+            self.show_settings = false;
+        }
+    }
+
+    /// The About window ([`about::show`]): opened from the macOS application
+    /// menu or the settings window; Close, Esc or a click outside closes it.
+    fn about_window(&mut self, ctx: &egui::Context) {
+        #[cfg(target_os = "macos")]
+        {
+            if !self.about_menu_done {
+                self.about_menu_done = about::menu::install(ctx);
+            }
+            if about::menu::take_request() {
+                self.show_about = true;
+            }
+        }
+        if !self.show_about {
+            return;
+        }
+        let icon = self.about_icon.get_or_insert_with(|| {
+            let i = platform::icon();
+            let img = egui::ColorImage::from_rgba_unmultiplied([i.width as usize, i.height as usize], &i.rgba);
+            ctx.load_texture("about_icon", img, egui::TextureOptions::LINEAR)
+        });
+        let modal = egui::Modal::new(egui::Id::unique("about")).show(ctx, |ui| {
+            ui.set_width(400.0);
+            about::show(ui, icon);
+            ui.add_space(10.0);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.button("Done").clicked() {
+                if ui.button("Close").clicked() {
                     ui.close();
                 }
             });
         });
         if modal.should_close() {
-            self.show_settings = false;
+            self.show_about = false;
         }
     }
 
@@ -1222,7 +1278,7 @@ impl TkmApp {
         if ctx.memory(|m| m.focused().is_some()) {
             return;
         }
-        if self.inspect.is_some() && !self.show_settings && !self.show_connect && !self.show_sessions && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+        if self.inspect.is_some() && !self.show_settings && !self.show_connect && !self.show_sessions && !self.show_about && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
             self.inspect = None;
         }
         ctx.input(|i| {
@@ -1339,6 +1395,7 @@ impl eframe::App for TkmApp {
         self.connect_window(&ctx);
         self.settings_window(&ctx);
         self.sessions_window(&ctx);
+        self.about_window(&ctx);
 
         // Keep "last sample N s ago" fresh without busy repainting.
         ctx.request_repaint_after(std::time::Duration::from_secs(1));

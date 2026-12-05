@@ -33,6 +33,12 @@ dirs = "6"
 log = "0.4"
 env_logger = "0.11"
 
+# macOS: points the app menu's "About" item at the app's own About window.
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSMenu", "NSMenuItem", "NSResponder"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString"] }
+
 [dev-dependencies]
 # Settings tests read RON, the format eframe stores them in.
 ron = "0.12"
