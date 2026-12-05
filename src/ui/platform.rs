@@ -35,6 +35,12 @@ pub fn titlebar_inset() -> f32 {
     if OS == Os::MacOs { 72.0 } else { 0.0 }
 }
 
+/// True where the app draws into the title bar (macOS). The window title is
+/// hidden there, so the app name label in the top bar is left out too.
+pub fn unified_titlebar() -> bool {
+    OS == Os::MacOs
+}
+
 /// eframe options for the host platform.
 pub fn native_options() -> eframe::NativeOptions {
     let mut viewport = egui::ViewportBuilder::default()
@@ -43,7 +49,7 @@ pub fn native_options() -> eframe::NativeOptions {
         .with_icon(Arc::new(icon()))
         .with_inner_size([1360.0, 880.0])
         .with_min_inner_size([900.0, 600.0]);
-    if OS == Os::MacOs {
+    if unified_titlebar() {
         // Unified title bar like Finder or Activity Monitor: the tab bar sits
         // in the title bar area next to the traffic lights.
         viewport = viewport

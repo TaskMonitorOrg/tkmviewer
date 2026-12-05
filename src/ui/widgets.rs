@@ -177,6 +177,63 @@ pub fn panel_h<R>(ui: &mut Ui, title: &str, height: f32, add: impl FnOnce(&mut U
         .inner
 }
 
+/// Which kind of session the views show.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    Live,
+    Saved,
+}
+
+/// Session mode icon for the session strip: a broadcast mark for a live
+/// device, a database cylinder for a recorded session. Hover names it.
+pub fn mode_icon(ui: &mut Ui, mode: Mode) -> egui::Response {
+    let h = ui.text_style_height(&egui::TextStyle::Body).max(16.0) + 2.0;
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(h * 1.25, h), Sense::hover());
+    let p = ui.painter();
+    let c = rect.center();
+    let arc = |r: f32, from: f32, to: f32| -> Vec<egui::Pos2> {
+        (0..=12).map(|i| from + (to - from) * i as f32 / 12.0).map(|a| c + r * Vec2::angled(a)).collect()
+    };
+    match mode {
+        Mode::Live => {
+            let green = Color32::from_rgb(0x34, 0xc7, 0x59);
+            let stroke = Stroke::new((h * 0.11).max(1.5), green);
+            p.circle_filled(c, h * 0.16, green);
+            use std::f32::consts::FRAC_PI_4 as Q;
+            for r in [h * 0.32, h * 0.50] {
+                for mid in [0.0_f32, std::f32::consts::PI] {
+                    p.add(egui::Shape::line(arc(r, mid - Q, mid + Q), stroke));
+                }
+            }
+        }
+        Mode::Saved => {
+            let amber = Color32::from_rgb(0xff, 0xb3, 0x00);
+            let stroke = Stroke::new((h * 0.10).max(1.4), amber);
+            let (w, ry) = (h * 0.62, h * 0.13);
+            let (top, bot) = (rect.top() + h * 0.18, rect.bottom() - h * 0.18);
+            let ell = |y: f32, half: bool| -> Vec<egui::Pos2> {
+                let n = 24;
+                let end = if half { n / 2 } else { n };
+                (0..=end)
+                    .map(|i| {
+                        let a = std::f32::consts::TAU * i as f32 / n as f32;
+                        egui::pos2(c.x + w / 2.0 * a.cos(), y + ry * a.sin())
+                    })
+                    .collect()
+            };
+            p.add(egui::Shape::closed_line(ell(top, false), stroke));
+            p.add(egui::Shape::line(ell((top + bot) / 2.0, true), stroke));
+            p.add(egui::Shape::line(ell(bot, true), stroke));
+            p.line_segment([egui::pos2(c.x - w / 2.0, top), egui::pos2(c.x - w / 2.0, bot)], stroke);
+            p.line_segment([egui::pos2(c.x + w / 2.0, top), egui::pos2(c.x + w / 2.0, bot)], stroke);
+        }
+    }
+    resp.on_hover_text(match mode {
+        Mode::Live => "Live session: streaming from the device",
+        Mode::Saved => "Saved session: replayed from the database",
+    })
+}
+
 /// `path` as a label that fits in `max_w`: the whole path when it fits,
 /// else ".../" plus as many trailing components as fit (at least the file
 /// name). The full path shows on hover.

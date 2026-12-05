@@ -19,7 +19,7 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::sync::mpsc::{self, Receiver, Sender};
 
-use egui::{Color32, RichText, Ui};
+use egui::{RichText, Ui};
 
 use crate::client::{self, ClientConfig, ClientEvent, ClientHandle, DeviceTarget, LaneInfo};
 use crate::model::Model;
@@ -412,8 +412,13 @@ impl TkmApp {
         ui.horizontal(|ui| {
             // macOS: the traffic lights sit here, over the unified title bar.
             ui.add_space(platform::titlebar_inset());
-            ui.label(RichText::new("TkmViewer").strong().color(color::accent_text()));
-            ui.add_space(12.0);
+            // With a unified title bar the window has no title, and the app
+            // name would only push the tabs aside; elsewhere the OS title bar
+            // already names the window.
+            if !platform::unified_titlebar() {
+                ui.label(RichText::new("TkmViewer").strong().color(color::accent_text()));
+                ui.add_space(12.0);
+            }
             for t in Tab::ALL {
                 let sel = self.settings.tab == t;
                 let text = RichText::new(t.label());
@@ -510,7 +515,7 @@ impl TkmApp {
                     return;
                 };
                 if let Some(sv) = &self.saved {
-                    ui.label(RichText::new(" SAVED ").strong().color(Color32::BLACK).background_color(Color32::from_rgb(0xff, 0xd6, 0x0a)));
+                    widgets::mode_icon(ui, widgets::Mode::Saved);
                     let label = if self.live_session.is_some() { "Back to live" } else { "Close" };
                     if ui.small_button(label).clicked() {
                         back_to_live = true;
@@ -521,7 +526,7 @@ impl TkmApp {
                     ui.label(RichText::new(format!("{} samples", sv.sample_count())).color(color::dim()));
                     return;
                 }
-                ui.label(RichText::new(" LIVE ").strong().color(Color32::BLACK).background_color(Color32::from_rgb(0x32, 0xd7, 0x4b)));
+                widgets::mode_icon(ui, widgets::Mode::Live);
                 ui.label(RichText::new(&v.device).strong().color(color::title()));
                 ui.label(RichText::new(format!("session {}", v.hash)).color(color::dim()));
                 ui.label(RichText::new(format!("{} cores", v.core_count)).color(color::dim()));
