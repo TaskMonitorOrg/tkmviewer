@@ -102,11 +102,16 @@ pub fn setup(ctx: &egui::Context) {
             style.interaction.selectable_labels = false;
         });
     }
-    // TKMVIEWER_THEME=light|dark overrides the OS (screenshots, testing).
+    apply_theme(ctx, egui::ThemePreference::System);
+}
+
+/// Switches the theme; TKMVIEWER_THEME=light|dark overrides the choice
+/// (screenshots, testing).
+pub fn apply_theme(ctx: &egui::Context, pref: egui::ThemePreference) {
     let pref = match std::env::var("TKMVIEWER_THEME").as_deref() {
         Ok("light") => egui::ThemePreference::Light,
         Ok("dark") => egui::ThemePreference::Dark,
-        _ => egui::ThemePreference::System,
+        _ => pref,
     };
     ctx.set_theme(pref);
 }

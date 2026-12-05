@@ -49,13 +49,21 @@ cargo run --release -- board@192.168.1.10:3357
 Without an argument the app opens the connect dialog. `--db FILE` picks the
 database; the default is `tkmviewer/tkmviewer.db` in the platform data folder.
 
+### Settings
+
+The gear button in the top bar (or Cmd+, on macOS, Ctrl+, elsewhere) opens
+the settings window:
+
+- Theme: Follow System Settings, Light or Dark.
+- Default time source and default interval: what the charts use at every
+  start. The combo boxes in the top bar change them for the current run only.
+
 ### Native look
 
 The app follows the platform it runs on (macOS, Windows, Linux on Wayland or
 X11):
 
-- Light or dark from the OS setting, switchable in the top bar
-  (system / light / dark). The OS accent color is used for selection and
+- Light or dark from the OS setting, or fixed in the settings window. The OS accent color is used for selection and
   highlights (macOS accent, Windows accent from the DWM settings, GNOME 47+
   `accent-color` or KDE `AccentColor`).
 - The system UI and monospace fonts (SF Pro / SF Mono on macOS, Segoe UI /
@@ -71,7 +79,7 @@ X11):
   `packaging/linux/tkmviewer.desktop` so the compositor shows the right name
   and icon (see Icons below).
 
-`TKMVIEWER_THEME=light` or `dark` overrides the OS theme.
+`TKMVIEWER_THEME=light` or `dark` overrides the theme setting.
 
 ### Icons
 
@@ -131,3 +139,5 @@ repainted when a sample lands.
 - UDP push mode and the TkmCollector control protocol are not implemented.
 - `TKMVIEWER_SNAPSHOT_DIR=dir` makes the app visit every tab, save a PPM
   screenshot of each and quit (used for UI checks).
+  `TKMVIEWER_SNAPSHOT_SIZE=WxH` sets the window size and
+  `TKMVIEWER_SNAPSHOT_SETTINGS=1` opens the settings window for the shots.

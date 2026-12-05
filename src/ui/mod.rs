@@ -69,14 +69,48 @@ const LIVE_FAST_SECS: f64 = 10.0;
 /// Plot windows offered in the top bar, in seconds (0 = whole session).
 const WINDOWS: [(u64, &str); 7] = [(10, "10 s"), (60, "1 min"), (300, "5 min"), (900, "15 min"), (3600, "1 h"), (21600, "6 h"), (0, "All")];
 
+/// Application theme chosen in the settings window.
+#[derive(Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+pub enum AppTheme {
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+
+impl AppTheme {
+    pub const ALL: [AppTheme; 3] = [AppTheme::System, AppTheme::Light, AppTheme::Dark];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            AppTheme::System => "Follow System Settings",
+            AppTheme::Light => "Light",
+            AppTheme::Dark => "Dark",
+        }
+    }
+
+    fn preference(self) -> egui::ThemePreference {
+        match self {
+            AppTheme::System => egui::ThemePreference::System,
+            AppTheme::Light => egui::ThemePreference::Light,
+            AppTheme::Dark => egui::ThemePreference::Dark,
+        }
+    }
+}
+
 #[derive(serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct Settings {
+    /// Application settings (settings window).
+    pub theme: AppTheme,
+    pub default_time_source: TimeSource,
+    pub default_window_secs: u64,
     pub target: DeviceTarget,
     pub recent: Vec<DeviceTarget>,
     pub auto_reconnect: bool,
     pub record: bool,
     pub db_path: PathBuf,
+    /// Current choices in the top bar; they start from the defaults above.
     pub time_source: TimeSource,
     pub window_secs: u64,
     pub tab: Tab,
@@ -85,6 +119,9 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            theme: AppTheme::System,
+            default_time_source: TimeSource::Monotonic,
+            default_window_secs: 300,
             target: DeviceTarget::default(),
             recent: Vec::new(),
             auto_reconnect: true,
@@ -152,6 +189,7 @@ pub struct TkmApp {
     saved: Option<Saved>,
     loading: Loading,
     show_connect: bool,
+    show_settings: bool,
     log: VecDeque<(u64, String, bool)>,
     vs: ViewState,
     tour: Option<snapshot::Tour>,
@@ -167,6 +205,9 @@ impl TkmApp {
         if let Some(db) = db {
             settings.db_path = db;
         }
+        settings.time_source = settings.default_time_source;
+        settings.window_secs = settings.default_window_secs;
+        platform::apply_theme(&cc.egui_ctx, settings.theme.preference());
         let (tx, rx) = mpsc::channel();
         let mut app = Self {
             settings,
@@ -180,6 +221,7 @@ impl TkmApp {
             saved: None,
             loading: Loading::Idle,
             show_connect: false,
+            show_settings: std::env::var_os("TKMVIEWER_SNAPSHOT_SETTINGS").is_some(),
             log: VecDeque::new(),
             vs: ViewState::default(),
             tour: snapshot::Tour::from_env(),
@@ -430,7 +472,13 @@ impl TkmApp {
             // short time source names so nothing overlaps the tabs.
             let roomy = ui.available_width() > 620.0;
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                egui::widgets::global_theme_preference_buttons(ui);
+                if ui
+                    .button(RichText::new("⚙").size(16.0))
+                    .on_hover_text(if platform::OS == platform::Os::MacOs { "Settings (⌘,)" } else { "Settings (Ctrl+,)" })
+                    .clicked()
+                {
+                    self.show_settings = true;
+                }
                 if self.is_connected() {
                     if ui.button("Disconnect").clicked() {
                         self.disconnect();
@@ -688,7 +736,77 @@ impl TkmApp {
         }
     }
 
+    /// Application settings. Changes apply at once and are saved with the
+    /// rest of the app state; the defaults are also what the next start uses.
+    fn settings_window(&mut self, ctx: &egui::Context) {
+        if !self.show_settings {
+            return;
+        }
+        let modal = egui::Modal::new(egui::Id::unique("settings")).show(ctx, |ui| {
+            ui.set_width(380.0);
+            ui.heading("Settings");
+            ui.add_space(8.0);
+            let s = &mut self.settings;
+            egui::Grid::new("settings_grid").num_columns(2).spacing([16.0, 10.0]).show(ui, |ui| {
+                ui.label("Theme");
+                let before = s.theme;
+                egui::ComboBox::from_id_salt("set_theme").width(200.0).selected_text(s.theme.label()).show_ui(ui, |ui| {
+                    for t in AppTheme::ALL {
+                        ui.selectable_value(&mut s.theme, t, t.label());
+                    }
+                });
+                if s.theme != before {
+                    platform::apply_theme(ctx, s.theme.preference());
+                }
+                ui.end_row();
+
+                ui.label("Default time source");
+                let before = s.default_time_source;
+                egui::ComboBox::from_id_salt("set_timesrc").width(200.0).selected_text(s.default_time_source.label()).show_ui(ui, |ui| {
+                    for t in TimeSource::ALL {
+                        ui.selectable_value(&mut s.default_time_source, t, t.label());
+                    }
+                });
+                if s.default_time_source != before {
+                    s.time_source = s.default_time_source;
+                }
+                ui.end_row();
+
+                ui.label("Default interval");
+                let before = s.default_window_secs;
+                let cur = WINDOWS.iter().find(|w| w.0 == s.default_window_secs).map(|w| w.1).unwrap_or("custom");
+                egui::ComboBox::from_id_salt("set_window").width(200.0).selected_text(cur).show_ui(ui, |ui| {
+                    for (secs, label) in WINDOWS {
+                        ui.selectable_value(&mut s.default_window_secs, secs, label);
+                    }
+                });
+                if s.default_window_secs != before {
+                    s.window_secs = s.default_window_secs;
+                }
+                ui.end_row();
+            });
+            ui.add_space(6.0);
+            ui.label(
+                RichText::new("Defaults apply at every start; the top bar changes them for this run only.")
+                    .small()
+                    .color(color::dim()),
+            );
+            ui.add_space(8.0);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.button("Done").clicked() {
+                    ui.close();
+                }
+            });
+        });
+        if modal.should_close() {
+            self.show_settings = false;
+        }
+    }
+
     fn shortcuts(&mut self, ctx: &egui::Context) {
+        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Comma)) {
+            self.show_settings = true;
+        }
         if ctx.memory(|m| m.focused().is_some()) {
             return;
         }
@@ -782,6 +900,7 @@ impl eframe::App for TkmApp {
         }
 
         self.connect_window(&ctx);
+        self.settings_window(&ctx);
 
         // Keep "last sample N s ago" fresh without busy repainting.
         ctx.request_repaint_after(std::time::Duration::from_secs(1));
