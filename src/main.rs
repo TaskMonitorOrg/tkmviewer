@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! tkmviewer [--db <file.db>] [[name@]host[:port]]
+//! tkmviewer [--db <file.db>|postgresql://user@host[:port]/dbname] [[name@]host[:port]]
 //!
 //! Without a device argument the app opens the connect dialog (or the last
 //! device). With one it connects right away.
@@ -8,9 +8,8 @@
 //! Log output goes to stderr through `env_logger`; set `RUST_LOG` (for
 //! example `RUST_LOG=debug`) to change the level.
 
-use std::path::PathBuf;
-
 use tkmviewer::client::{DEFAULT_PORT, DeviceTarget};
+use tkmviewer::store::DbTarget;
 use tkmviewer::ui::TkmApp;
 
 /// Parses the device argument of the command line.
@@ -51,16 +50,17 @@ fn parse_target(s: &str) -> DeviceTarget {
 fn main() -> eframe::Result {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
 
-    let mut db: Option<PathBuf> = None;
+    let mut db: Option<DbTarget> = None;
     let mut target = None;
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
-            "--db" | "-d" => db = args.next().map(PathBuf::from),
+            "--db" | "-d" => db = args.next().map(|a| DbTarget::from_arg(&a)),
             "-h" | "--help" => {
-                println!("usage: tkmviewer [--db FILE] [[NAME@]HOST[:PORT]]");
+                println!("usage: tkmviewer [--db FILE|postgresql://USER@HOST[:PORT]/DBNAME] [[NAME@]HOST[:PORT]]");
                 println!("  Connects to a TaskMonitor device over TCP (default port {DEFAULT_PORT}),");
-                println!("  shows data live and records every connection as a session in FILE.");
+                println!("  shows data live and records every connection as a session in the");
+                println!("  SQLite FILE or the PostgreSQL database (password from PGPASSWORD).");
                 return Ok(());
             }
             _ => target = Some(parse_target(&a)),

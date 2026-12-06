@@ -1,12 +1,18 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! SQLite storage in the exact schema TkmReader writes (TkmReader 1.6.7,
+//! Session storage in the exact schema TkmReader writes (TkmReader 1.6.7,
 //! `Query::createTables`), so recorded sessions stay readable by TkmReader-era
 //! tools and the GTK TkmViewer.
 //!
+//! Two backends hold the same tables ([`DbTarget`]):
+//! - an SQLite file, as TkmReader writes it;
+//! - a PostgreSQL database, as TkmCollector writes it (see [`pg`]), so the
+//!   viewer and the collector can record into, and read from, one server.
+//!
 //! - [`Recorder`] runs on its own thread, records one session per live
 //!   connection and batches inserts in a transaction about once a second.
-//! - [`list_sessions`] / [`load_session`] read any TkmReader database back.
+//! - [`list_sessions`] / [`load_session`] read any TkmReader or TkmCollector
+//!   database back.
 //!
 //! # Schema
 //! `tkmDevices` and `tkmSessions` describe who was recorded and when; one
@@ -19,9 +25,11 @@
 //! # See also
 //! - TkmReader (C++ reference implementation of this schema), part of the
 //!   TaskMonitor project: <https://gitlab.com/taskmonitor>
+//! - TkmCollector (C++ reference for the PostgreSQL tables):
+//!   <https://gitlab.com/taskmonitor/tkm-collector>
 //! - rusqlite: <https://docs.rs/rusqlite>
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
@@ -36,6 +44,155 @@ use crate::client::DeviceTarget;
 use crate::hash::device_hash;
 use crate::proto::monitor;
 use crate::sample::{Payload, Sample, Times};
+
+mod pg;
+
+/// A storage error from either backend.
+#[derive(Debug)]
+pub enum Error {
+    /// SQLite error.
+    Sqlite(rusqlite::Error),
+    /// PostgreSQL error (connection, authentication or statement).
+    Postgres(postgres::Error),
+    /// Anything else, such as an unsupported column type.
+    Other(String),
+}
+
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Error::Sqlite(e) => write!(f, "{e}"),
+            Error::Postgres(e) => match e.as_db_error() {
+                Some(db) => write!(f, "{}", db.message()),
+                None => write!(f, "{e}"),
+            },
+            Error::Other(e) => f.write_str(e),
+        }
+    }
+}
+
+impl std::error::Error for Error {}
+
+impl From<rusqlite::Error> for Error {
+    fn from(e: rusqlite::Error) -> Self {
+        Error::Sqlite(e)
+    }
+}
+
+impl From<postgres::Error> for Error {
+    fn from(e: postgres::Error) -> Self {
+        Error::Postgres(e)
+    }
+}
+
+/// Result of the storage functions.
+pub type Result<T> = std::result::Result<T, Error>;
+
+/// Connection details of a PostgreSQL server.
+///
+/// The password is kept here while the app runs; the settings file stores
+/// it only when the user asks for that (see `Settings::pg_remember`).
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct PgConfig {
+    /// Server host name or address.
+    pub host: String,
+    /// Server TCP port.
+    pub port: u16,
+    /// Database name.
+    pub dbname: String,
+    /// User name.
+    pub user: String,
+    /// Password; empty for none (trust or peer authentication).
+    pub password: String,
+}
+
+impl Default for PgConfig {
+    fn default() -> Self {
+        Self {
+            host: "localhost".into(),
+            port: 5432,
+            dbname: "taskmonitor".into(),
+            user: String::new(),
+            password: String::new(),
+        }
+    }
+}
+
+impl PgConfig {
+    /// Parses a `postgresql://[user[:password]@]host[:port][/dbname]` URL.
+    ///
+    /// # Returns
+    /// The configuration (missing parts keep their defaults), or `None`
+    /// when `s` is not a PostgreSQL URL.
+    pub fn from_url(s: &str) -> Option<Self> {
+        if !(s.starts_with("postgres://") || s.starts_with("postgresql://")) {
+            return None;
+        }
+        let c: postgres::Config = s.parse().ok()?;
+        let mut out = Self::default();
+        if let Some(postgres::config::Host::Tcp(h)) = c.get_hosts().first() {
+            out.host = h.clone();
+        }
+        if let Some(p) = c.get_ports().first() {
+            out.port = *p;
+        }
+        if let Some(d) = c.get_dbname() {
+            out.dbname = d.into();
+        }
+        if let Some(u) = c.get_user() {
+            out.user = u.into();
+        }
+        if let Some(p) = c.get_password() {
+            out.password = String::from_utf8_lossy(p).into_owned();
+        }
+        Some(out)
+    }
+}
+
+/// Where sessions are stored.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DbTarget {
+    /// An SQLite file (TkmReader schema).
+    Sqlite(PathBuf),
+    /// A PostgreSQL database (TkmCollector schema).
+    Postgres(PgConfig),
+}
+
+impl DbTarget {
+    /// Parses a command-line database: a `postgresql://` URL (see
+    /// [`PgConfig::from_url`]) or else an SQLite file path.
+    ///
+    /// A URL without a password takes it from the `PGPASSWORD` environment
+    /// variable, so it need not appear on the command line.
+    pub fn from_arg(s: &str) -> Self {
+        match PgConfig::from_url(s) {
+            Some(mut c) => {
+                if c.password.is_empty() {
+                    c.password = std::env::var("PGPASSWORD").unwrap_or_default();
+                }
+                DbTarget::Postgres(c)
+            }
+            None => DbTarget::Sqlite(PathBuf::from(s)),
+        }
+    }
+
+    /// Short name for labels: the file name, or `dbname on host:port`.
+    pub fn label(&self) -> String {
+        match self {
+            DbTarget::Sqlite(p) => p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| p.display().to_string()),
+            DbTarget::Postgres(c) => format!("{} on {}:{}", c.dbname, c.host, c.port),
+        }
+    }
+
+    /// Full description for tooltips: the path, or `user@host:port/dbname`.
+    pub fn detail(&self) -> String {
+        match self {
+            DbTarget::Sqlite(p) => p.display().to_string(),
+            DbTarget::Postgres(c) => format!("PostgreSQL {}@{}:{}/{}", c.user, c.host, c.port, c.dbname),
+        }
+    }
+}
 
 /// `CREATE TABLE` statements, verbatim from TkmReader's Query::createTables (SQLite3).
 pub const CREATE_TABLES: &str = "\
@@ -412,15 +569,15 @@ pub struct RecorderStats {
     pub rows: AtomicU64,
     /// Sessions started since the recorder was opened.
     pub sessions: AtomicU64,
-    /// Last SQLite error, if any.
+    /// Last database error, if any.
     pub last_error: Mutex<Option<String>>,
 }
 
-/// Background SQLite writer. Dropping it flushes and closes the session.
+/// Background database writer. Dropping it flushes and closes the session.
 ///
 /// Calls only queue messages, so the UI and network threads never wait on
-/// the disk. Samples are written in one transaction per flush
-/// ([`FLUSH_EVERY`] or [`FLUSH_ROWS`], whichever comes first).
+/// the disk or the network. Samples are written in one transaction per
+/// flush ([`FLUSH_EVERY`] or [`FLUSH_ROWS`], whichever comes first).
 pub struct Recorder {
     /// Queue to the writer thread; `None` once dropping.
     tx: Option<Sender<StoreMsg>>,
@@ -428,8 +585,8 @@ pub struct Recorder {
     join: Option<JoinHandle<()>>,
     /// Rows, sessions and errors, for display.
     pub stats: Arc<RecorderStats>,
-    /// Database file being written.
-    pub path: PathBuf,
+    /// Database being written.
+    pub target: DbTarget,
 }
 
 /// Longest time samples wait in memory before being written.
@@ -440,11 +597,15 @@ const FLUSH_ROWS: usize = 5000;
 impl Recorder {
     /// Opens (or creates) a database and starts the writer thread.
     ///
-    /// Missing parent folders are created and the tables are created if
-    /// the file is new ([`open_rw`]).
+    /// SQLite: missing parent folders are created and the tables are
+    /// created if the file is new ([`open_rw`]). PostgreSQL: the writer
+    /// thread connects and creates missing tables itself, so a slow or
+    /// unreachable server never blocks the caller; connection errors show
+    /// up in [`RecorderStats::last_error`], and the next session or flush
+    /// connects again.
     ///
     /// # Arguments
-    /// * `path` - Database file.
+    /// * `target` - Database to write.
     ///
     /// # Returns
     /// The recorder, with no session open yet.
@@ -454,23 +615,28 @@ impl Recorder {
     ///
     /// # Panics
     /// If the OS refuses to create a thread.
-    pub fn open(path: &Path) -> rusqlite::Result<Self> {
-        if let Some(dir) = path.parent() {
-            let _ = std::fs::create_dir_all(dir);
-        }
-        let conn = open_rw(path)?;
+    pub fn open(target: &DbTarget) -> Result<Self> {
+        let sink = match target {
+            DbTarget::Sqlite(path) => {
+                if let Some(dir) = path.parent() {
+                    let _ = std::fs::create_dir_all(dir);
+                }
+                Sink::Lite(open_rw(path)?)
+            }
+            DbTarget::Postgres(cfg) => Sink::Pg { cfg: cfg.clone(), client: None, types: HashMap::new() },
+        };
         let stats = Arc::new(RecorderStats::default());
         let (tx, rx) = mpsc::channel();
         let st = stats.clone();
         let join = std::thread::Builder::new()
             .name("tkm-recorder".into())
-            .spawn(move || writer(conn, rx, st))
+            .spawn(move || writer(sink, rx, st))
             .expect("spawn recorder");
         Ok(Self {
             tx: Some(tx),
             join: Some(join),
             stats,
-            path: path.to_path_buf(),
+            target: target.clone(),
         })
     }
 
@@ -536,10 +702,55 @@ pub fn open_rw(path: &Path) -> rusqlite::Result<Connection> {
     Ok(conn)
 }
 
+/// The recorder's connection. One lives per recorder, so the size gap
+/// between the variants does not matter.
+#[allow(clippy::large_enum_variant)]
+enum Sink {
+    /// SQLite file.
+    Lite(Connection),
+    /// PostgreSQL server, connected on first use and again after a drop.
+    Pg {
+        /// Server.
+        cfg: PgConfig,
+        /// Open connection, if any.
+        client: Option<postgres::Client>,
+        /// Column types per table, read from the server once.
+        types: HashMap<&'static str, Vec<postgres::types::Type>>,
+    },
+}
+
+impl Sink {
+    /// The PostgreSQL connection, opened (and the tables created) if there
+    /// is none or it dropped.
+    ///
+    /// # Panics
+    /// On an SQLite sink.
+    fn pg(&mut self) -> Result<&mut postgres::Client> {
+        let Sink::Pg { cfg, client, types } = self else { unreachable!("not a PostgreSQL sink") };
+        if client.as_ref().is_none_or(|c| c.is_closed()) {
+            *client = None;
+            types.clear();
+            *client = Some(pg::open_rw(cfg)?);
+        }
+        Ok(client.as_mut().unwrap())
+    }
+
+    /// Writes full rows per table to PostgreSQL ([`pg::write_rows`]),
+    /// connecting first if needed.
+    ///
+    /// # Returns
+    /// Number of rows written.
+    fn pg_write(&mut self, batch: &[(Table, Vec<Vec<Value>>)]) -> Result<u64> {
+        self.pg()?;
+        let Sink::Pg { client: Some(c), types, .. } = self else { unreachable!("connected above") };
+        pg::write_rows(c, types, batch)
+    }
+}
+
 /// State of the recorder thread.
 struct Writer {
     /// The database.
-    conn: Connection,
+    sink: Sink,
     /// Row id of the open session in `tkmSessions`.
     session_id: Option<i64>,
     /// Samples not yet written.
@@ -552,9 +763,9 @@ struct Writer {
 ///
 /// When the [`Recorder`] is dropped the channel closes; the thread then
 /// flushes, ends the open session with the current time and exits.
-fn writer(conn: Connection, rx: Receiver<StoreMsg>, stats: Arc<RecorderStats>) {
+fn writer(sink: Sink, rx: Receiver<StoreMsg>, stats: Arc<RecorderStats>) {
     let mut w = Writer {
-        conn,
+        sink,
         session_id: None,
         pending: Vec::new(),
         stats,
@@ -593,7 +804,7 @@ fn writer(conn: Connection, rx: Receiver<StoreMsg>, stats: Arc<RecorderStats>) {
 
 impl Writer {
     /// Logs an error and keeps it in [`RecorderStats::last_error`].
-    fn report<T>(&self, r: rusqlite::Result<T>) {
+    fn report<T>(&self, r: Result<T>) {
         if let Err(e) = r {
             log::error!("recorder: {e}");
             *self.stats.last_error.lock().unwrap() = Some(e.to_string());
@@ -603,10 +814,24 @@ impl Writer {
     /// Inserts the device (if new) and the session rows in one transaction.
     ///
     /// # Errors
-    /// SQLite errors; the session stays closed.
-    fn begin(&mut self, info: &monitor::SessionInfo, target: &DeviceTarget, started: u64) -> rusqlite::Result<()> {
+    /// Database errors; the session stays closed.
+    fn begin(&mut self, info: &monitor::SessionInfo, target: &DeviceTarget, started: u64) -> Result<()> {
         let dev_hash = device_hash(&target.address, target.port);
-        let tx = self.conn.transaction()?;
+        let name = session_name(target, started);
+        let conn = match &mut self.sink {
+            Sink::Lite(c) => c,
+            sink @ Sink::Pg { .. } => {
+                let id = pg::begin_session(
+                    sink.pg()?,
+                    [t(&dev_hash), t(&target.name), t(&target.address), i(target.port)],
+                    [t(&info.hash), t(&name), i(info.core_count), i(started)],
+                )?;
+                self.session_id = Some(id);
+                self.stats.sessions.fetch_add(1, Ordering::Relaxed);
+                return Ok(());
+            }
+        };
+        let tx = conn.transaction()?;
         let dev_id: i64 = match tx
             .query_row("SELECT Id FROM tkmDevices WHERE Hash IS ?1 LIMIT 1", [&dev_hash], |r| r.get(0))
             .optional()?
@@ -625,7 +850,6 @@ impl Writer {
         };
         // A re-issued hash replaces the old session, as TkmReader does.
         tx.execute("DELETE FROM tkmSessions WHERE Hash IS ?1", [&info.hash])?;
-        let name = session_name(target, started);
         tx.execute(
             "INSERT INTO tkmSessions (Hash,Name,CoreCount,StartTimestamp,EndTimestamp,Device) VALUES (?1,?2,?3,?4,0,?5)",
             params![info.hash, name, info.core_count, started as i64, dev_id],
@@ -639,10 +863,13 @@ impl Writer {
     /// Sets `EndTimestamp` of the open session and closes it.
     fn end(&mut self, ended: u64) {
         if let Some(id) = self.session_id.take() {
-            let r = self.conn.execute(
-                "UPDATE tkmSessions SET EndTimestamp = ?1 WHERE Id = ?2",
-                params![ended as i64, id],
-            );
+            let r = match &mut self.sink {
+                Sink::Lite(c) => c
+                    .execute("UPDATE tkmSessions SET EndTimestamp = ?1 WHERE Id = ?2", params![ended as i64, id])
+                    .map(|_| ())
+                    .map_err(Error::from),
+                sink => sink.pg().and_then(|c| pg::end_session(c, id, ended as i64)),
+            };
             self.report(r);
         }
     }
@@ -657,15 +884,33 @@ impl Writer {
             return;
         };
         let batch = std::mem::take(&mut self.pending);
-        let res = (|| -> rusqlite::Result<u64> {
-            let tx = self.conn.transaction()?;
-            let mut n = 0u64;
-            for s in &batch {
-                n += insert_sample(&tx, sid, s)?;
+        let res = match &mut self.sink {
+            Sink::Lite(conn) => (|| -> Result<u64> {
+                let tx = conn.transaction()?;
+                let mut n = 0u64;
+                for s in &batch {
+                    n += insert_sample(&tx, sid, s)?;
+                }
+                tx.commit()?;
+                Ok(n)
+            })(),
+            sink => {
+                // Full rows per table, tables in the order first seen.
+                let mut by_table: Vec<(Table, Vec<Vec<Value>>)> = Vec::new();
+                for s in &batch {
+                    let (table, rows) = rows_of(&s.payload);
+                    let k = match by_table.iter().position(|(t, _)| *t == table) {
+                        Some(k) => k,
+                        None => {
+                            by_table.push((table, Vec::new()));
+                            by_table.len() - 1
+                        }
+                    };
+                    by_table[k].1.extend(rows.into_iter().map(|row| full_row(&s.times, row, sid)));
+                }
+                sink.pg_write(&by_table)
             }
-            tx.commit()?;
-            Ok(n)
-        })();
+        };
         match res {
             Ok(n) => {
                 self.stats.rows.fetch_add(n, Ordering::Relaxed);
@@ -707,15 +952,21 @@ pub fn insert_sample(conn: &Connection, session_id: i64, s: &Sample) -> rusqlite
     let mut stmt = conn.prepare_cached(&table.insert_sql())?;
     let n = rows.len() as u64;
     for row in rows {
-        let mut vals = Vec::with_capacity(row.len() + 4);
-        vals.push(i(s.times.system));
-        vals.push(i(s.times.monotonic));
-        vals.push(i(s.times.receive));
-        vals.extend(row);
-        vals.push(Value::Integer(session_id));
-        stmt.execute(params_from_iter(vals))?;
+        stmt.execute(params_from_iter(full_row(&s.times, row, session_id)))?;
     }
     Ok(n)
+}
+
+/// A stored row in table column order: the three times, the data values
+/// from [`rows_of`], then `SessionId`.
+fn full_row(times: &Times, data: Vec<Value>, session_id: i64) -> Vec<Value> {
+    let mut vals = Vec::with_capacity(data.len() + 4);
+    vals.push(i(times.system));
+    vals.push(i(times.monotonic));
+    vals.push(i(times.receive));
+    vals.extend(data);
+    vals.push(Value::Integer(session_id));
+    vals
 }
 
 // ---------------------------------------------------------------------------
@@ -746,6 +997,31 @@ pub struct SessionRow {
     pub device_port: i64,
 }
 
+impl SessionRow {
+    /// Builds a row from the columns of [`LIST_SESSIONS_SQL`]; missing or
+    /// unreadable values read as 0 or "".
+    fn from_values(v: &[Value]) -> Self {
+        let v = RowVals { vals: v, base: 0 };
+        SessionRow {
+            id: v.u(0) as i64,
+            hash: v.s(1),
+            name: v.s(2),
+            core_count: v.u32(3),
+            start: v.u(4),
+            end: v.u(5),
+            device_name: v.s(6),
+            device_address: v.s(7),
+            device_port: v.u(8) as i64,
+        }
+    }
+}
+
+/// Sessions joined with their devices, newest first; read by
+/// [`SessionRow::from_values`]. Valid in SQLite and PostgreSQL.
+const LIST_SESSIONS_SQL: &str = "SELECT s.Id, s.Hash, s.Name, s.CoreCount, s.StartTimestamp, s.EndTimestamp, \
+     COALESCE(d.Name,''), COALESCE(d.Address,''), COALESCE(d.Port,0) \
+     FROM tkmSessions s LEFT JOIN tkmDevices d ON d.Id = s.Device ORDER BY s.Id DESC";
+
 /// Opens a database read-only, with a 5 s busy timeout.
 ///
 /// # Errors
@@ -759,60 +1035,59 @@ pub fn open_ro(path: &Path) -> rusqlite::Result<Connection> {
     Ok(conn)
 }
 
+/// All columns of an SQLite result row as [`Value`]s.
+fn sqlite_values(row: &rusqlite::Row, n: usize) -> rusqlite::Result<Vec<Value>> {
+    (0..n).map(|k| row.get::<_, Value>(k)).collect()
+}
+
 /// Lists the sessions of a database, newest first.
 ///
 /// # Arguments
-/// * `path` - Database file.
+/// * `db` - SQLite file or PostgreSQL server.
 ///
 /// # Errors
-/// SQLite errors, e.g. a missing file or a database without the schema.
-pub fn list_sessions(path: &Path) -> rusqlite::Result<Vec<SessionRow>> {
+/// Database errors, e.g. a missing file, an unreachable server or a
+/// database without the schema.
+pub fn list_sessions(db: &DbTarget) -> Result<Vec<SessionRow>> {
+    let path = match db {
+        DbTarget::Sqlite(p) => p,
+        DbTarget::Postgres(cfg) => return pg::list_sessions(cfg),
+    };
     let conn = open_ro(path)?;
-    let mut stmt = conn.prepare(
-        "SELECT s.Id, s.Hash, s.Name, s.CoreCount, s.StartTimestamp, s.EndTimestamp, \
-         COALESCE(d.Name,''), COALESCE(d.Address,''), COALESCE(d.Port,0) \
-         FROM tkmSessions s LEFT JOIN tkmDevices d ON d.Id = s.Device ORDER BY s.Id DESC",
-    )?;
-    
-    stmt
-        .query_map([], |r| {
-            Ok(SessionRow {
-                id: r.get(0)?,
-                hash: r.get(1)?,
-                name: r.get(2)?,
-                core_count: r.get::<_, i64>(3)? as u32,
-                start: r.get::<_, i64>(4)? as u64,
-                end: r.get::<_, i64>(5)? as u64,
-                device_name: r.get(6)?,
-                device_address: r.get(7)?,
-                device_port: r.get(8)?,
-            })
-        })?
-        .collect()
+    let mut stmt = conn.prepare(LIST_SESSIONS_SQL)?;
+    let rows = stmt
+        .query_map([], |r| sqlite_values(r, 9).map(|v| SessionRow::from_values(&v)))?
+        .collect::<rusqlite::Result<_>>()?;
+    Ok(rows)
 }
 
 /// Deletes a session and all its samples, in one transaction.
 ///
 /// # Arguments
-/// * `path` - Database file.
+/// * `db` - SQLite file or PostgreSQL server.
 /// * `session_id` - `tkmSessions.Id` of the session.
 ///
 /// # Errors
-/// SQLite errors; nothing is deleted then.
-pub fn delete_session(path: &Path, session_id: i64) -> rusqlite::Result<()> {
+/// Database errors; nothing is deleted then.
+pub fn delete_session(db: &DbTarget, session_id: i64) -> Result<()> {
+    let path = match db {
+        DbTarget::Sqlite(p) => p,
+        DbTarget::Postgres(cfg) => return pg::delete_session(cfg, session_id),
+    };
     let conn = open_rw(path)?;
     let tx = conn.unchecked_transaction()?;
     for t in Table::ALL {
         tx.execute(&format!("DELETE FROM {} WHERE SessionId = ?1", t.name()), [session_id])?;
     }
     tx.execute("DELETE FROM tkmSessions WHERE Id = ?1", [session_id])?;
-    tx.commit()
+    tx.commit()?;
+    Ok(())
 }
 
 /// Names of the columns a table has, empty if the table is missing.
 fn existing_columns(conn: &Connection, table: &str) -> rusqlite::Result<HashSet<String>> {
     let mut stmt = conn.prepare(&format!("PRAGMA table_info({table})"))?;
-    let names = stmt.query_map([], |r| r.get::<_, String>(1))?.collect::<Result<_, _>>()?;
+    let names = stmt.query_map([], |r| r.get::<_, String>(1))?.collect::<rusqlite::Result<_>>()?;
     Ok(names)
 }
 
@@ -824,20 +1099,36 @@ fn existing_columns(conn: &Connection, table: &str) -> rusqlite::Result<HashSet<
 /// older databases read as 0 or "".
 ///
 /// # Arguments
-/// * `path` - Database file.
+/// * `db` - SQLite file or PostgreSQL server.
 /// * `session_id` - `tkmSessions.Id` of the session.
 /// * `f` - Called with each sample, in row order within each table.
 /// * `progress` - Called with each table before it is read.
 ///
 /// # Errors
-/// SQLite errors from opening or querying.
+/// Database errors from opening or querying.
 pub fn load_session(
-    path: &Path,
+    db: &DbTarget,
     session_id: i64,
     mut f: impl FnMut(Sample),
     mut progress: impl FnMut(Table),
-) -> rusqlite::Result<()> {
+) -> Result<()> {
+    let path = match db {
+        DbTarget::Sqlite(p) => p,
+        DbTarget::Postgres(cfg) => {
+            let mut g = Grouper::default();
+            return pg::load_session(
+                cfg,
+                session_id,
+                |table, vals| match vals {
+                    Some(v) => g.push(table, &v, &mut f),
+                    None => g.finish(&mut f),
+                },
+                &mut progress,
+            );
+        }
+    };
     let conn = open_ro(path)?;
+    let mut g = Grouper::default();
     for table in Table::ALL {
         progress(table);
         let have = existing_columns(&conn, table.name())?;
@@ -856,91 +1147,116 @@ pub fn load_session(
         );
         let mut stmt = conn.prepare(&sql)?;
         let mut rows = stmt.query([session_id])?;
-        let mut group: Option<(Times, Payload)> = None;
-        let mut keys: HashSet<String> = HashSet::new();
+        let n = table.columns().len() + 3;
         while let Some(row) = rows.next()? {
-            let times = Times {
-                system: row.get::<_, Option<i64>>(0)?.unwrap_or(0) as u64,
-                monotonic: row.get::<_, Option<i64>>(1)?.unwrap_or(0) as u64,
-                receive: row.get::<_, Option<i64>>(2)?.unwrap_or(0) as u64,
-            };
-            let v = RowVals { row, base: 3 };
-            if table.is_list() {
-                // A new snapshot starts when the timestamps change, or when an
-                // entry repeats (two snapshots taken within the same second).
-                let key = match table {
-                    Table::SysProcStat | Table::SysProcWireless => v.s(0)?,
-                    _ => v.s(0)? + "/" + &v.s(1)?,
-                };
-                if let Some((gt, _)) = &group
-                    && (*gt != times || keys.contains(&key)) {
-                        let (gt, gp) = group.take().unwrap();
-                        f(Sample { times: gt, payload: gp });
-                        keys.clear();
-                    }
-                keys.insert(key);
-                let (_, p) = group.get_or_insert_with(|| (times, empty_list(table)));
-                push_list_row(p, &v)?;
-            } else {
-                f(Sample { times, payload: single_row(table, &v)? });
-            }
+            g.push(table, &sqlite_values(row, n)?, &mut f);
         }
-        if let Some((gt, gp)) = group.take() {
-            f(Sample { times: gt, payload: gp });
-        }
+        g.finish(&mut f);
     }
     Ok(())
 }
 
-/// Data columns of a result row, read leniently.
+/// Turns stored rows of one table back into samples.
+///
+/// Single-row tables give one sample per row. List tables collect rows into
+/// one snapshot until the timestamps change or an entry repeats.
+#[derive(Default)]
+struct Grouper {
+    /// Snapshot being collected: its times and payload.
+    group: Option<(Times, Payload)>,
+    /// Entries already in the snapshot.
+    keys: HashSet<String>,
+}
+
+impl Grouper {
+    /// Adds one stored row: three time columns, then the table's data
+    /// columns.
+    fn push(&mut self, table: Table, vals: &[Value], f: &mut impl FnMut(Sample)) {
+        let t = RowVals { vals, base: 0 };
+        let times = Times { system: t.u(0), monotonic: t.u(1), receive: t.u(2) };
+        let v = RowVals { vals, base: 3 };
+        if !table.is_list() {
+            f(Sample { times, payload: single_row(table, &v) });
+            return;
+        }
+        // A new snapshot starts when the timestamps change, or when an
+        // entry repeats (two snapshots taken within the same second).
+        let key = match table {
+            Table::SysProcStat | Table::SysProcWireless => v.s(0),
+            _ => v.s(0) + "/" + &v.s(1),
+        };
+        if let Some((gt, _)) = &self.group
+            && (*gt != times || self.keys.contains(&key))
+        {
+            self.finish(f);
+        }
+        self.keys.insert(key);
+        let (_, p) = self.group.get_or_insert_with(|| (times, empty_list(table)));
+        push_list_row(p, &v);
+    }
+
+    /// Emits the snapshot being collected, if any.
+    fn finish(&mut self, f: &mut impl FnMut(Sample)) {
+        if let Some((times, payload)) = self.group.take() {
+            f(Sample { times, payload });
+        }
+        self.keys.clear();
+    }
+}
+
+/// Data columns of a stored row, read leniently.
 ///
 /// Old or hand-made databases may hold NULL, text or real values where the
 /// schema says integer; the readers below convert what they can and read
 /// anything else as zero or empty.
-struct RowVals<'a, 'b> {
-    /// The row.
-    row: &'a rusqlite::Row<'b>,
+struct RowVals<'a> {
+    /// The row's values.
+    vals: &'a [Value],
     /// Index of the first data column (after the time columns).
     base: usize,
 }
 
-impl RowVals<'_, '_> {
+impl RowVals<'_> {
+    /// Column `k` (after `base`), NULL when out of range.
+    fn get(&self, k: usize) -> &Value {
+        self.vals.get(self.base + k).unwrap_or(&Value::Null)
+    }
     /// Data column `k` as `u64`.
-    fn u(&self, k: usize) -> rusqlite::Result<u64> {
-        Ok(match self.row.get_ref(self.base + k)? {
-            rusqlite::types::ValueRef::Integer(v) => v as u64,
-            rusqlite::types::ValueRef::Real(v) => v as u64,
-            rusqlite::types::ValueRef::Text(s) => std::str::from_utf8(s).ok().and_then(|s| s.parse().ok()).unwrap_or(0),
+    fn u(&self, k: usize) -> u64 {
+        match self.get(k) {
+            Value::Integer(v) => *v as u64,
+            Value::Real(v) => *v as u64,
+            Value::Text(s) => s.parse().unwrap_or(0),
             _ => 0,
-        })
+        }
     }
     /// Data column `k` as `u32` (truncating).
-    fn u32(&self, k: usize) -> rusqlite::Result<u32> {
-        Ok(self.u(k)? as u32)
+    fn u32(&self, k: usize) -> u32 {
+        self.u(k) as u32
     }
     /// Data column `k` as `i32`.
-    fn i32(&self, k: usize) -> rusqlite::Result<i32> {
-        Ok(match self.row.get_ref(self.base + k)? {
-            rusqlite::types::ValueRef::Integer(v) => v as i32,
-            rusqlite::types::ValueRef::Real(v) => v as i32,
+    fn i32(&self, k: usize) -> i32 {
+        match self.get(k) {
+            Value::Integer(v) => *v as i32,
+            Value::Real(v) => *v as i32,
             _ => 0,
-        })
+        }
     }
     /// Data column `k` as `f32`.
-    fn f(&self, k: usize) -> rusqlite::Result<f32> {
-        Ok(match self.row.get_ref(self.base + k)? {
-            rusqlite::types::ValueRef::Integer(v) => v as f32,
-            rusqlite::types::ValueRef::Real(v) => v as f32,
+    fn f(&self, k: usize) -> f32 {
+        match self.get(k) {
+            Value::Integer(v) => *v as f32,
+            Value::Real(v) => *v as f32,
             _ => 0.0,
-        })
+        }
     }
     /// Data column `k` as text (integers are formatted).
-    fn s(&self, k: usize) -> rusqlite::Result<String> {
-        Ok(match self.row.get_ref(self.base + k)? {
-            rusqlite::types::ValueRef::Text(s) => String::from_utf8_lossy(s).into_owned(),
-            rusqlite::types::ValueRef::Integer(v) => v.to_string(),
+    fn s(&self, k: usize) -> String {
+        match self.get(k) {
+            Value::Text(s) => s.clone(),
+            Value::Integer(v) => v.to_string(),
             _ => String::new(),
-        })
+        }
     }
 }
 
@@ -961,18 +1277,15 @@ fn empty_list(t: Table) -> Payload {
 }
 
 /// Appends one stored row to a list payload.
-///
-/// # Errors
-/// SQLite errors from reading the row.
-fn push_list_row(p: &mut Payload, v: &RowVals) -> rusqlite::Result<()> {
+fn push_list_row(p: &mut Payload, v: &RowVals) {
     match p {
         Payload::SysProcStat(s) => {
             let c = monitor::CpuStat {
-                name: v.s(0)?,
-                all: v.u32(1)?,
-                usr: v.u32(2)?,
-                sys: v.u32(3)?,
-                iow: v.u32(4)?,
+                name: v.s(0),
+                all: v.u32(1),
+                usr: v.u32(2),
+                sys: v.u32(3),
+                iow: v.u32(4),
             };
             if c.name == "cpu" && s.cpu.is_none() {
                 s.cpu = Some(c);
@@ -981,121 +1294,117 @@ fn push_list_row(p: &mut Payload, v: &RowVals) -> rusqlite::Result<()> {
             }
         }
         Payload::SysProcDiskStats(d) => d.disk.push(monitor::DiskStatEntry {
-            node_major: v.u32(0)?,
-            node_minor: v.u32(1)?,
-            name: v.s(2)?,
-            reads_completed: v.u(3)?,
-            reads_merged: v.u(4)?,
-            reads_spent_ms: v.u(5)?,
-            writes_completed: v.u(6)?,
-            writes_merged: v.u(7)?,
-            writes_spent_ms: v.u(8)?,
-            io_in_progress: v.u(9)?,
-            io_spent_ms: v.u(10)?,
-            io_weighted_ms: v.u(11)?,
+            node_major: v.u32(0),
+            node_minor: v.u32(1),
+            name: v.s(2),
+            reads_completed: v.u(3),
+            reads_merged: v.u(4),
+            reads_spent_ms: v.u(5),
+            writes_completed: v.u(6),
+            writes_merged: v.u(7),
+            writes_spent_ms: v.u(8),
+            io_in_progress: v.u(9),
+            io_spent_ms: v.u(10),
+            io_weighted_ms: v.u(11),
         }),
         Payload::ProcInfo(p) => p.entry.push(monitor::ProcInfoEntry {
-            comm: v.s(0)?,
-            pid: v.u32(1)?,
-            ppid: v.u32(2)?,
-            ctx_id: v.u(3)?,
-            ctx_name: v.s(4)?,
-            cpu_time: v.u(5)?,
-            cpu_percent: v.u32(6)?,
-            mem_rss: v.u(7)?,
-            mem_pss: v.u(8)?,
-            fd_count: v.u32(9)?,
+            comm: v.s(0),
+            pid: v.u32(1),
+            ppid: v.u32(2),
+            ctx_id: v.u(3),
+            ctx_name: v.s(4),
+            cpu_time: v.u(5),
+            cpu_percent: v.u32(6),
+            mem_rss: v.u(7),
+            mem_pss: v.u(8),
+            fd_count: v.u32(9),
         }),
         Payload::ContextInfo(c) => c.entry.push(monitor::ContextInfoEntry {
-            ctx_id: v.u(0)?,
-            ctx_name: v.s(1)?,
-            total_cpu_time: v.u(2)?,
-            total_cpu_percent: v.u32(3)?,
-            total_mem_rss: v.u(4)?,
-            total_mem_pss: v.u(5)?,
-            total_fd_count: v.u32(6)?,
+            ctx_id: v.u(0),
+            ctx_name: v.s(1),
+            total_cpu_time: v.u(2),
+            total_cpu_percent: v.u32(3),
+            total_mem_rss: v.u(4),
+            total_mem_pss: v.u(5),
+            total_fd_count: v.u32(6),
         }),
         Payload::SysProcBuddyInfo(b) => b.node.push(monitor::BuddyInfo {
-            name: v.s(0)?,
-            zone: v.s(1)?,
-            data: v.s(2)?,
+            name: v.s(0),
+            zone: v.s(1),
+            data: v.s(2),
         }),
         Payload::SysProcWireless(w) => w.ifw.push(monitor::WlanInterface {
-            name: v.s(0)?,
-            status: v.s(1)?,
-            quality_link: v.i32(2)?,
-            quality_level: v.i32(3)?,
-            quality_noise: v.i32(4)?,
-            discarded_nwid: v.u32(5)?,
-            discarded_crypt: v.u32(6)?,
-            discarded_frag: v.u32(7)?,
-            discarded_retry: v.u32(8)?,
-            discarded_misc: v.u32(9)?,
-            missed_beacon: v.u32(10)?,
+            name: v.s(0),
+            status: v.s(1),
+            quality_link: v.i32(2),
+            quality_level: v.i32(3),
+            quality_noise: v.i32(4),
+            discarded_nwid: v.u32(5),
+            discarded_crypt: v.u32(6),
+            discarded_frag: v.u32(7),
+            discarded_retry: v.u32(8),
+            discarded_misc: v.u32(9),
+            missed_beacon: v.u32(10),
         }),
         _ => {}
     }
-    Ok(())
 }
 
 /// Builds the payload of a single-row table from one stored row.
 ///
 /// # Panics
 /// If `t` is a list table.
-///
-/// # Errors
-/// SQLite errors from reading the row.
-fn single_row(t: Table, v: &RowVals) -> rusqlite::Result<Payload> {
-    Ok(match t {
+fn single_row(t: Table, v: &RowVals) -> Payload {
+    match t {
         Table::ProcEvent => Payload::ProcEvent(monitor::ProcEvent {
-            fork_count: v.u32(0)?,
-            exec_count: v.u32(1)?,
-            exit_count: v.u32(2)?,
-            uid_count: v.u32(3)?,
-            gid_count: v.u32(4)?,
+            fork_count: v.u32(0),
+            exec_count: v.u32(1),
+            exit_count: v.u32(2),
+            uid_count: v.u32(3),
+            gid_count: v.u32(4),
         }),
         Table::SysProcMemInfo => Payload::SysProcMemInfo(monitor::SysProcMemInfo {
-            mem_total: v.u(0)?,
-            mem_free: v.u(1)?,
-            mem_available: v.u(2)?,
-            mem_cached: v.u(3)?,
-            mem_percent: v.u32(4)?,
-            active: v.u(5)?,
-            inactive: v.u(6)?,
-            slab: v.u(7)?,
-            kreclaimable: v.u(8)?,
-            sreclaimable: v.u(9)?,
-            sunreclaim: v.u(10)?,
-            kernel_stack: v.u(11)?,
-            swap_total: v.u(12)?,
-            swap_free: v.u(13)?,
-            swap_cached: v.u(14)?,
-            swap_percent: v.u32(15)?,
-            cma_total: v.u(16)?,
-            cma_free: v.u(17)?,
+            mem_total: v.u(0),
+            mem_free: v.u(1),
+            mem_available: v.u(2),
+            mem_cached: v.u(3),
+            mem_percent: v.u32(4),
+            active: v.u(5),
+            inactive: v.u(6),
+            slab: v.u(7),
+            kreclaimable: v.u(8),
+            sreclaimable: v.u(9),
+            sunreclaim: v.u(10),
+            kernel_stack: v.u(11),
+            swap_total: v.u(12),
+            swap_free: v.u(13),
+            swap_cached: v.u(14),
+            swap_percent: v.u32(15),
+            cma_total: v.u(16),
+            cma_free: v.u(17),
         }),
         Table::SysProcPressure => {
-            let psi = |k: usize| -> rusqlite::Result<Option<monitor::PsiData>> {
-                Ok(Some(monitor::PsiData {
-                    avg10: v.f(k)?,
-                    avg60: v.f(k + 1)?,
-                    avg300: v.f(k + 2)?,
-                    total: v.u(k + 3)?,
-                }))
+            let psi = |k: usize| -> Option<monitor::PsiData> {
+                Some(monitor::PsiData {
+                    avg10: v.f(k),
+                    avg60: v.f(k + 1),
+                    avg300: v.f(k + 2),
+                    total: v.u(k + 3),
+                })
             };
             Payload::SysProcPressure(monitor::SysProcPressure {
-                cpu_some: psi(0)?,
-                cpu_full: psi(4)?,
-                mem_some: psi(8)?,
-                mem_full: psi(12)?,
-                io_some: psi(16)?,
-                io_full: psi(20)?,
+                cpu_some: psi(0),
+                cpu_full: psi(4),
+                mem_some: psi(8),
+                mem_full: psi(12),
+                io_some: psi(16),
+                io_full: psi(20),
             })
         }
         Table::SysProcVmStat => {
             let mut a = [0u64; 32];
             for (k, slot) in a.iter_mut().enumerate() {
-                *slot = v.u(k)?;
+                *slot = v.u(k);
             }
             Payload::SysProcVmStat(monitor::SysProcVmStat {
                 pgpgin: a[0],
@@ -1133,59 +1442,59 @@ fn single_row(t: Table, v: &RowVals) -> rusqlite::Result<Payload> {
             })
         }
         Table::ProcAcct => Payload::ProcAcct(monitor::ProcAcct {
-            ac_comm: v.s(0)?,
-            ac_uid: v.u32(1)?,
-            ac_gid: v.u32(2)?,
-            ac_pid: v.u32(3)?,
-            ac_ppid: v.u32(4)?,
-            ac_utime: v.u(5)?,
-            ac_stime: v.u(6)?,
+            ac_comm: v.s(0),
+            ac_uid: v.u32(1),
+            ac_gid: v.u32(2),
+            ac_pid: v.u32(3),
+            ac_ppid: v.u32(4),
+            ac_utime: v.u(5),
+            ac_stime: v.u(6),
             cpu: Some(monitor::ProcAcctCpu {
-                cpu_count: v.u(7)?,
-                cpu_run_real_total: v.u(8)?,
-                cpu_run_virtual_total: v.u(9)?,
-                cpu_delay_total: v.u(10)?,
-                cpu_delay_average: v.u(11)?,
+                cpu_count: v.u(7),
+                cpu_run_real_total: v.u(8),
+                cpu_run_virtual_total: v.u(9),
+                cpu_delay_total: v.u(10),
+                cpu_delay_average: v.u(11),
             }),
             mem: Some(monitor::ProcAcctMem {
-                coremem: v.u(12)?,
-                virtmem: v.u(13)?,
-                hiwater_rss: v.u(14)?,
-                hiwater_vm: v.u(15)?,
+                coremem: v.u(12),
+                virtmem: v.u(13),
+                hiwater_rss: v.u(14),
+                hiwater_vm: v.u(15),
             }),
             ctx: Some(monitor::ProcAcctCtx {
-                nvcsw: v.u(16)?,
-                nivcsw: v.u(17)?,
+                nvcsw: v.u(16),
+                nivcsw: v.u(17),
             }),
             swp: Some(monitor::ProcAcctSwp {
-                swapin_count: v.u(18)?,
-                swapin_delay_total: v.u(19)?,
-                swapin_delay_average: v.u(20)?,
+                swapin_count: v.u(18),
+                swapin_delay_total: v.u(19),
+                swapin_delay_average: v.u(20),
             }),
             io: Some(monitor::ProcAcctIo {
-                blkio_count: v.u(21)?,
-                blkio_delay_total: v.u(22)?,
-                blkio_delay_average: v.u(23)?,
-                read_bytes: v.u(24)?,
-                write_bytes: v.u(25)?,
-                read_char: v.u(26)?,
-                write_char: v.u(27)?,
-                read_syscalls: v.u(28)?,
-                write_syscalls: v.u(29)?,
+                blkio_count: v.u(21),
+                blkio_delay_total: v.u(22),
+                blkio_delay_average: v.u(23),
+                read_bytes: v.u(24),
+                write_bytes: v.u(25),
+                read_char: v.u(26),
+                write_char: v.u(27),
+                read_syscalls: v.u(28),
+                write_syscalls: v.u(29),
             }),
             reclaim: Some(monitor::ProcAcctReclaim {
-                freepages_count: v.u(30)?,
-                freepages_delay_total: v.u(31)?,
-                freepages_delay_average: v.u(32)?,
+                freepages_count: v.u(30),
+                freepages_delay_total: v.u(31),
+                freepages_delay_average: v.u(32),
             }),
             thrashing: Some(monitor::ProcAcctThrashing {
-                thrashing_count: v.u(33)?,
-                thrashing_delay_total: v.u(34)?,
-                thrashing_delay_average: v.u(35)?,
+                thrashing_count: v.u(33),
+                thrashing_delay_total: v.u(34),
+                thrashing_delay_average: v.u(35),
             }),
         }),
         _ => unreachable!("list table"),
-    })
+    }
 }
 
 #[cfg(test)]
@@ -1213,7 +1522,7 @@ mod tests {
             insert_sample(&conn, 1, &Sample { times, payload: Payload::SysProcStat(st) }).unwrap();
         }
         let mut got = vec![];
-        load_session(&path, 1, |s| got.push(s), |_| {}).unwrap();
+        load_session(&DbTarget::Sqlite(path.clone()), 1, |s| got.push(s), |_| {}).unwrap();
         assert_eq!(got.len(), 2);
         let _ = std::fs::remove_file(&path);
     }
@@ -1227,13 +1536,13 @@ mod tests {
         }
     }
 
-    #[test]
-    fn record_and_read_back() {
-        let path = tmp("rw");
-        {
-            let rec = Recorder::open(&path).unwrap();
+    /// Records a session with a list and a single-row payload, reads it
+    /// back, then deletes it.
+    fn round_trip(db: DbTarget, hash: &str) {
+        let stats = {
+            let rec = Recorder::open(&db).unwrap();
             let info = monitor::SessionInfo {
-                hash: "12345".into(),
+                hash: hash.into(),
                 core_count: 2,
                 ..Default::default()
             };
@@ -1255,15 +1564,31 @@ mod tests {
                     core: vec![monitor::CpuStat { name: "cpu0".into(), all: 40, ..Default::default() }],
                 }),
             }));
+            rec.sample(Arc::new(Sample {
+                times,
+                payload: Payload::SysProcPressure(monitor::SysProcPressure {
+                    io_full: Some(monitor::PsiData { avg10: 1.5, total: 7, ..Default::default() }),
+                    ..Default::default()
+                }),
+            }));
+            rec.sample(Arc::new(Sample {
+                times,
+                payload: Payload::SysProcDiskStats(monitor::SysProcDiskStats {
+                    disk: vec![monitor::DiskStatEntry { node_major: 8, node_minor: 1, name: "sda1".into(), reads_completed: u64::MAX, ..Default::default() }],
+                }),
+            }));
             rec.end_session(2000);
-        }
-        let sessions = list_sessions(&path).unwrap();
+            rec.stats.clone()
+        };
+        assert_eq!(*stats.last_error.lock().unwrap(), None);
+        assert_eq!(stats.rows.load(Ordering::Relaxed), 6);
+        let sessions: Vec<_> = list_sessions(&db).unwrap().into_iter().filter(|s| s.hash == hash).collect();
         assert_eq!(sessions.len(), 1);
-        assert_eq!(sessions[0].hash, "12345");
         assert_eq!(sessions[0].end, 2000);
+        assert_eq!(sessions[0].core_count, 2);
         let mut got = vec![];
-        load_session(&path, sessions[0].id, |s| got.push(s), |_| {}).unwrap();
-        assert_eq!(got.len(), 2);
+        load_session(&db, sessions[0].id, |s| got.push(s), |_| {}).unwrap();
+        assert_eq!(got.len(), 4);
         let pi = got.iter().find_map(|s| match &s.payload {
             Payload::ProcInfo(p) => Some(p.clone()),
             _ => None,
@@ -1272,8 +1597,48 @@ mod tests {
         assert_eq!(pi.entry.len(), 2);
         assert_eq!(pi.entry[0].comm, "it's");
         assert_eq!(pi.entry[0].ctx_id, u64::MAX);
-        delete_session(&path, sessions[0].id).unwrap();
-        assert!(list_sessions(&path).unwrap().is_empty());
+        assert_eq!(got[0].times, Times { system: 10, monotonic: 20, receive: 30 });
+        let psi = got.iter().find_map(|s| match &s.payload {
+            Payload::SysProcPressure(p) => p.io_full,
+            _ => None,
+        });
+        assert_eq!(psi.map(|p| (p.avg10, p.total)), Some((1.5, 7)));
+        let disk = got.iter().find_map(|s| match &s.payload {
+            Payload::SysProcDiskStats(d) => d.disk.first().cloned(),
+            _ => None,
+        });
+        assert_eq!(disk.map(|d| (d.node_major, d.name, d.reads_completed)), Some((8, "sda1".to_string(), i64::MAX as u64)));
+        delete_session(&db, sessions[0].id).unwrap();
+        assert!(list_sessions(&db).unwrap().iter().all(|s| s.hash != hash));
+    }
+
+    #[test]
+    fn record_and_read_back() {
+        let path = tmp("rw");
+        round_trip(DbTarget::Sqlite(path.clone()), "12345");
         let _ = std::fs::remove_file(&path);
+    }
+
+    /// Same round trip against a PostgreSQL server, when
+    /// `TKMVIEWER_TEST_PG` holds its URL (`postgresql://user@host/db`, the
+    /// password from `PGPASSWORD`); skipped otherwise.
+    #[test]
+    fn record_and_read_back_postgres() {
+        let Ok(url) = std::env::var("TKMVIEWER_TEST_PG") else {
+            eprintln!("TKMVIEWER_TEST_PG not set; skipping");
+            return;
+        };
+        let db = DbTarget::from_arg(&url);
+        assert!(matches!(db, DbTarget::Postgres(_)), "not a PostgreSQL URL");
+        round_trip(db, &format!("tkmviewer-test-{}", std::process::id()));
+    }
+
+    #[test]
+    fn database_arguments() {
+        assert_eq!(DbTarget::from_arg("rec.db"), DbTarget::Sqlite(PathBuf::from("rec.db")));
+        let DbTarget::Postgres(c) = DbTarget::from_arg("postgresql://tkm:secret@db.example:5433/tm") else { panic!("not postgres") };
+        assert_eq!((c.host.as_str(), c.port, c.dbname.as_str(), c.user.as_str(), c.password.as_str()), ("db.example", 5433, "tm", "tkm", "secret"));
+        let DbTarget::Postgres(c) = DbTarget::from_arg("postgres://tkm@db.example") else { panic!("not postgres") };
+        assert_eq!((c.port, c.dbname.as_str()), (5432, "taskmonitor"));
     }
 }

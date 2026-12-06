@@ -1,28 +1,37 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Sessions stored in the SQLite database: browse, open, delete. Shown in
-//! a modal window opened from the top bar.
+//! Sessions stored in the database (SQLite file or PostgreSQL server):
+//! browse, open, delete. Shown in a modal window opened from the top bar.
 //!
-//! Any database in the TkmReader schema can be opened (see
-//! [`crate::store`]); deleting asks for confirmation first.
+//! Any database in the TkmReader or TkmCollector schema can be opened (see
+//! [`crate::store`]); deleting asks for confirmation first. The list is read
+//! on a worker thread, so a slow or unreachable server never stalls the UI.
 
-use std::path::PathBuf;
+use std::sync::mpsc::{self, Receiver};
 
 use egui::{RichText, Ui};
 use egui_extras::{Column, TableBuilder};
 
 use super::widgets::{self as w, color};
-use crate::store::{self, SessionRow};
+use super::{DbBackend, Settings};
+use crate::store::{self, DbTarget, SessionRow};
+
+/// A finished session list read: the database and its sessions or error.
+type Listing = (DbTarget, Result<Vec<SessionRow>, String>);
 
 /// State of the sessions window.
 #[derive(Default)]
 pub struct State {
     /// Re-read the session list on the next frame.
     pub dirty: bool,
+    /// Database [`Self::rows`] and [`Self::error`] belong to.
+    pub target: Option<DbTarget>,
     /// Sessions of the current database, newest first.
     pub rows: Vec<SessionRow>,
     /// Why the list couldn't be read, shown above the table.
     pub error: Option<String>,
+    /// Read in progress on a worker thread.
+    pending: Option<Receiver<Listing>>,
     /// Selected session id.
     pub selected: Option<i64>,
     /// Session waiting for the user to confirm its deletion.
@@ -30,28 +39,63 @@ pub struct State {
 }
 
 impl State {
-    /// Re-reads the session list.
+    /// True while the session list is being read.
+    pub fn is_loading(&self) -> bool {
+        self.pending.is_some()
+    }
+
+    /// Takes a finished read and starts a new one when [`Self::dirty`] is
+    /// set. Call every frame.
+    ///
+    /// A read of a database other than `db` (the settings changed while it
+    /// ran) is dropped and `db` is read instead.
     ///
     /// # Arguments
-    /// * `path` - Database file. A missing file is not an error: it is
-    ///   created when the first session is recorded.
-    pub fn refresh(&mut self, path: &std::path::Path) {
-        self.dirty = false;
-        if !path.exists() {
-            self.rows.clear();
-            self.error = Some("Database does not exist yet; it is created on the first recorded session.".into());
+    /// * `db` - Current database. A missing SQLite file is not an error: it
+    ///   is created when the first session is recorded.
+    /// * `ctx` - Repainted when the read finishes.
+    pub fn update(&mut self, db: &DbTarget, ctx: &egui::Context) {
+        if let Some(rx) = &self.pending
+            && let Ok((target, res)) = rx.try_recv()
+        {
+            self.pending = None;
+            if &target == db {
+                match res {
+                    Ok(r) => {
+                        self.rows = r;
+                        self.error = None;
+                    }
+                    Err(e) => {
+                        self.rows.clear();
+                        self.error = Some(e);
+                    }
+                }
+                self.target = Some(target);
+            } else {
+                self.dirty = true;
+            }
+        }
+        if !self.dirty || self.pending.is_some() {
             return;
         }
-        match store::list_sessions(path) {
-            Ok(r) => {
-                self.rows = r;
-                self.error = None;
-            }
-            Err(e) => {
-                self.rows.clear();
-                self.error = Some(format!("Cannot read sessions: {e}"));
-            }
+        self.dirty = false;
+        if let DbTarget::Sqlite(path) = db
+            && !path.exists()
+        {
+            self.rows.clear();
+            self.error = Some("Database does not exist yet; it is created on the first recorded session.".into());
+            self.target = Some(db.clone());
+            return;
         }
+        let (tx, rx) = mpsc::channel();
+        let db = db.clone();
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let res = store::list_sessions(&db).map_err(|e| format!("Cannot read sessions: {e}"));
+            let _ = tx.send((db, res));
+            ctx.request_repaint();
+        });
+        self.pending = Some(rx);
     }
 }
 
@@ -59,7 +103,8 @@ impl State {
 ///
 /// # Arguments
 /// * `ui` - The central panel.
-/// * `db_path` - Current database; "Open database…" changes it.
+/// * `settings` - Its database is listed; "Open database…" switches it to
+///   an SQLite file.
 /// * `live_hash` - Hash of the session being recorded, which can't be
 ///   deleted.
 /// * `connected` - Whether a device is connected (the database can't be
@@ -71,42 +116,55 @@ impl State {
 /// A session the user asked to open (button or double click).
 pub fn show(
     ui: &mut Ui,
-    db_path: &mut PathBuf,
+    settings: &mut Settings,
     live_hash: Option<&str>,
     connected: bool,
     st: &mut State,
     max_table_h: f32,
 ) -> Option<SessionRow> {
-    if st.dirty {
-        st.refresh(db_path);
-    }
+    let db = settings.db();
+    st.update(&db, ui.ctx());
     let mut open = None;
     ui.horizontal(|ui| {
         ui.label(RichText::new("Database").color(color::dim()));
-        // The path gets what the buttons leave; long paths keep their tail.
+        // The name gets what the buttons leave; long paths keep their tail.
         let sp = ui.spacing().item_spacing.x;
         let buttons = w::button_width(ui, "Refresh") + w::button_width(ui, "Open database…") + 3.0 * sp;
-        w::path_label(ui, db_path, (ui.available_width() - buttons).max(40.0));
-        if ui.button("Refresh").clicked() {
-            st.refresh(db_path);
+        let max_w = (ui.available_width() - buttons).max(40.0);
+        match &db {
+            DbTarget::Sqlite(p) => {
+                w::path_label(ui, p, max_w);
+            }
+            DbTarget::Postgres(_) => {
+                ui.scope(|ui| {
+                    ui.set_max_width(max_w);
+                    ui.add(egui::Label::new(RichText::new(db.label()).monospace()).truncate()).on_hover_text(db.detail());
+                });
+            }
+        }
+        if st.is_loading() {
+            ui.spinner();
+        } else if ui.button("Refresh").clicked() {
+            st.dirty = true;
         }
         let open_btn = ui.add_enabled(!connected, egui::Button::new("Open database…"));
-        let open_btn = if connected { open_btn.on_disabled_hover_text("Disconnect first: live sessions are recorded to the current database") } else { open_btn };
+        let open_btn = if connected { open_btn.on_disabled_hover_text("Disconnect first: live sessions are recorded to the current database") } else { open_btn.on_hover_text("Open an SQLite database file") };
         if open_btn.clicked()
-            && let Some(p) = rfd::FileDialog::new().add_filter("SQLite database", &["db", "sqlite", "sqlite3"]).pick_file() {
-                *db_path = p;
-                st.selected = None;
-                st.refresh(db_path);
-            }
+            && let Some(p) = rfd::FileDialog::new().add_filter("SQLite database", &["db", "sqlite", "sqlite3"]).pick_file()
+        {
+            settings.set_db(DbTarget::Sqlite(p));
+            st.selected = None;
+            st.dirty = true;
+        }
     });
     if let Some(e) = &st.error {
         ui.label(RichText::new(e).color(color::yellow()));
     }
-    ui.label(
-        RichText::new("Files use the TkmReader schema, so databases recorded by tkmreader open here too.")
-            .small()
-            .color(color::dim()),
-    );
+    let note = match settings.db_backend {
+        DbBackend::Sqlite => "Files use the TkmReader schema, so databases recorded by tkmreader open here too.",
+        DbBackend::Postgres => "Tables use the TkmCollector schema, so sessions recorded by tkm-collector on this server open here too.",
+    };
+    ui.label(RichText::new(note).small().color(color::dim()));
     ui.add_space(4.0);
 
     let sel = st.selected.and_then(|id| st.rows.iter().find(|r| r.id == id).cloned());
@@ -177,7 +235,7 @@ pub fn show(
                         ui.label(RichText::new("• recording").color(color::green()));
                     } else if r.end == 0 {
                         ui.label(RichText::new("not closed").color(color::yellow()))
-                            .on_hover_text("The recorder stopped without ending this session");
+                            .on_hover_text("Still being recorded by another tool, or the recorder stopped without ending it");
                     } else {
                         ui.label(RichText::new("complete").color(color::dim()));
                     }
@@ -194,7 +252,7 @@ pub fn show(
 
     if let Some(r) = st.confirm_delete.clone() {
         // A modal on top of the sessions modal; Esc or a click outside cancels.
-        let file = db_path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let file = db.label();
         let m = egui::Modal::new(egui::Id::unique("tkmviewer_delete_session")).show(ui.ctx(), |ui| {
             ui.set_max_width(420.0);
             ui.label(RichText::new("Delete session?").strong());
@@ -207,7 +265,7 @@ pub fn show(
                     ui.close();
                 }
                 if ui.button(RichText::new("Delete").color(color::red())).clicked() {
-                    if let Err(e) = store::delete_session(db_path, r.id) {
+                    if let Err(e) = store::delete_session(&db, r.id) {
                         st.error = Some(format!("Delete failed: {e}"));
                     }
                     st.selected = None;

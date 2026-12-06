@@ -48,7 +48,7 @@ use crate::client::{self, ClientConfig, ClientEvent, ClientHandle, DeviceTarget,
 use crate::model::Model;
 use crate::proto::{SCHEMA_VERSION, monitor};
 use crate::sample::{Sample, TimeSource, now_secs};
-use crate::store::{Recorder, SessionRow};
+use crate::store::{DbTarget, PgConfig, Recorder, SessionRow};
 use timeline::Saved;
 use widgets::{PlotWindow, View, color};
 
@@ -138,6 +138,16 @@ impl AppTheme {
     }
 }
 
+/// Where recorded sessions are stored (connect dialog).
+#[derive(Clone, Copy, PartialEq, Eq, Default, Debug, serde::Serialize, serde::Deserialize)]
+pub enum DbBackend {
+    /// An SQLite file ([`Settings::db_path`]).
+    #[default]
+    Sqlite,
+    /// A PostgreSQL server ([`Settings::pg`]).
+    Postgres,
+}
+
 /// Everything the app remembers between runs.
 ///
 /// Serialized with serde into eframe's storage under [`eframe::APP_KEY`];
@@ -157,10 +167,17 @@ pub struct Settings {
     pub recent: Vec<DeviceTarget>,
     /// Start a new session when the connection drops.
     pub auto_reconnect: bool,
-    /// Record live sessions into [`Self::db_path`].
+    /// Record live sessions into the database ([`Self::db`]).
     pub record: bool,
-    /// SQLite database for recording and for the sessions window.
+    /// Which database records and lists sessions.
+    pub db_backend: DbBackend,
+    /// SQLite database for [`DbBackend::Sqlite`].
     pub db_path: PathBuf,
+    /// PostgreSQL server for [`DbBackend::Postgres`]. Its password is saved
+    /// only when [`Self::pg_remember`] is set (see `TkmApp::save`).
+    pub pg: PgConfig,
+    /// Keep the PostgreSQL password in the settings file (unencrypted).
+    pub pg_remember: bool,
     /// Current chart clock in the top bar; starts from the default above.
     pub time_source: TimeSource,
     /// Current chart window in the top bar; starts from the default above.
@@ -214,10 +231,38 @@ impl Default for Settings {
             recent: Vec::new(),
             auto_reconnect: true,
             record: true,
+            db_backend: DbBackend::Sqlite,
             db_path: default_db_path(),
+            pg: PgConfig::default(),
+            pg_remember: false,
             time_source: TimeSource::Monotonic,
             window_secs: 300,
             tab: Tab::Overview,
+        }
+    }
+}
+
+impl Settings {
+    /// The database the chosen backend points at.
+    pub fn db(&self) -> DbTarget {
+        match self.db_backend {
+            DbBackend::Sqlite => DbTarget::Sqlite(self.db_path.clone()),
+            DbBackend::Postgres => DbTarget::Postgres(self.pg.clone()),
+        }
+    }
+
+    /// Points the settings at a database: its backend and its file or
+    /// server.
+    pub fn set_db(&mut self, db: DbTarget) {
+        match db {
+            DbTarget::Sqlite(p) => {
+                self.db_backend = DbBackend::Sqlite;
+                self.db_path = p;
+            }
+            DbTarget::Postgres(c) => {
+                self.db_backend = DbBackend::Postgres;
+                self.pg = c;
+            }
         }
     }
 }
@@ -389,21 +434,21 @@ impl TkmApp {
     ///
     /// * `cc` - eframe creation context (egui context and storage).
     /// * `connect` - device from the command line; connects at once.
-    /// * `db` - database from `--db`; overrides the stored path.
+    /// * `db` - database from `--db`; overrides the stored one.
     ///
     /// # Returns
     ///
     /// The app. Without `connect`, the connect dialog opens when no device
     /// was used before. `TKMVIEWER_SNAPSHOT_SESSION` opens a saved session
     /// instead (screenshot tours, see [`snapshot`]).
-    pub fn new(cc: &eframe::CreationContext<'_>, connect: Option<DeviceTarget>, db: Option<PathBuf>) -> Self {
+    pub fn new(cc: &eframe::CreationContext<'_>, connect: Option<DeviceTarget>, db: Option<DbTarget>) -> Self {
         platform::setup(&cc.egui_ctx);
         let mut settings: Settings = cc
             .storage
             .and_then(|s| eframe::get_value(s, eframe::APP_KEY))
             .unwrap_or_default();
         if let Some(db) = db {
-            settings.db_path = db;
+            settings.set_db(db);
         }
         settings.time_source = settings.default_time_source;
         settings.window_secs = settings.default_window_secs;
@@ -420,7 +465,7 @@ impl TkmApp {
             live_session: None,
             saved: None,
             loading: Loading::Idle,
-            show_connect: false,
+            show_connect: std::env::var_os("TKMVIEWER_SNAPSHOT_CONNECT").is_some(),
             show_settings: std::env::var_os("TKMVIEWER_SNAPSHOT_SETTINGS").is_some(),
             show_sessions: std::env::var_os("TKMVIEWER_SNAPSHOT_SESSIONS").is_some(),
             show_about: std::env::var_os("TKMVIEWER_SNAPSHOT_ABOUT").is_some(),
@@ -444,7 +489,7 @@ impl TkmApp {
         // Developer aid for the screenshot tour: open a saved session by id,
         // optionally with the cursor N seconds after its start.
         if let Some(id) = std::env::var("TKMVIEWER_SNAPSHOT_SESSION").ok().and_then(|v| v.parse::<i64>().ok()) {
-            if let Some(row) = crate::store::list_sessions(&app.settings.db_path).ok().and_then(|r| r.into_iter().find(|r| r.id == id)) {
+            if let Some(row) = crate::store::list_sessions(&app.settings.db()).ok().and_then(|r| r.into_iter().find(|r| r.id == id)) {
                 app.open_saved(row, &cc.egui_ctx);
             }
             return app;
@@ -500,11 +545,12 @@ impl TkmApp {
         self.settings.recent.truncate(8);
 
         if self.settings.record {
-            if self.recorder.as_ref().is_none_or(|r| r.path != self.settings.db_path) {
+            let db = self.settings.db();
+            if self.recorder.as_ref().is_none_or(|r| r.target != db) {
                 self.recorder = None;
-                match Recorder::open(&self.settings.db_path) {
+                match Recorder::open(&db) {
                     Ok(r) => self.recorder = Some(Arc::new(r)),
-                    Err(e) => self.note(format!("cannot open database {}: {e}", self.settings.db_path.display()), true),
+                    Err(e) => self.note(format!("cannot open database {}: {e}", db.detail()), true),
                 }
             }
         } else {
@@ -650,13 +696,13 @@ impl TkmApp {
     /// bar; the current view stays.
     pub fn open_saved(&mut self, row: SessionRow, ctx: &egui::Context) {
         let (tx, rx) = mpsc::channel();
-        let path = self.settings.db_path.clone();
+        let db = self.settings.db();
         let ctx = ctx.clone();
         let what = row.name.clone();
         let interval = self.settings.window_secs;
         std::thread::spawn(move || {
             let mut samples = Vec::new();
-            let res = crate::store::load_session(&path, row.id, |s| samples.push(s), |_| ctx.request_repaint())
+            let res = crate::store::load_session(&db, row.id, |s| samples.push(s), |_| ctx.request_repaint())
                 .map(|_| {
                     let view = SessionView {
                         name: row.name.clone(),
@@ -861,9 +907,7 @@ impl TkmApp {
         let mut back_to_live = false;
         let mut open_row = None;
         let connected = self.is_connected();
-        if !connected && self.vs.sessions.dirty {
-            self.vs.sessions.refresh(&self.settings.db_path);
-        }
+        self.vs.sessions.update(&self.settings.db(), ui.ctx());
         let pick = self.inspect.as_ref().map(|i| (i.src, i.x));
         let live = self.saved.is_none();
         let mut clear_pick = false;
@@ -960,7 +1004,14 @@ impl TkmApp {
                             .selected_text(saved.as_ref().map(|s| s.1.clone()).unwrap_or_else(|| "Open a saved session…".into()))
                             .width(PICKER_W)
                             .show_ui(ui, |ui| {
-                                if self.vs.sessions.rows.is_empty() {
+                                if self.vs.sessions.is_loading() {
+                                    ui.horizontal(|ui| {
+                                        ui.spinner();
+                                        ui.label(RichText::new("Reading sessions…").color(color::dim()));
+                                    });
+                                } else if let Some(e) = &self.vs.sessions.error {
+                                    ui.label(RichText::new(e).color(color::yellow()));
+                                } else if self.vs.sessions.rows.is_empty() {
                                     ui.label(RichText::new("No sessions in the database").color(color::dim()));
                                 }
                                 for r in self.vs.sessions.rows.iter().rev() {
@@ -1014,9 +1065,8 @@ impl TkmApp {
             match &self.recorder {
                 Some(r) => {
                     let rows = r.stats.rows.load(Ordering::Relaxed);
-                    let file = r.path.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
-                    ui.label(RichText::new(format!("recording: {rows} rows written to {file}")).color(color::dim()))
-                        .on_hover_text(r.path.display().to_string());
+                    ui.label(RichText::new(format!("recording: {rows} rows written to {}", r.target.label())).color(color::dim()))
+                        .on_hover_text(r.target.detail());
                     if let Some(e) = r.stats.last_error.lock().unwrap().as_ref() {
                         ui.label(RichText::new(format!("! {e}")).color(color::red()));
                     }
@@ -1075,23 +1125,42 @@ impl TkmApp {
                     ui.checkbox(&mut self.settings.auto_reconnect, "Reconnect automatically (new session each time)");
                     ui.end_row();
                     ui.label("");
-                    ui.checkbox(&mut self.settings.record, "Record sessions to SQLite");
+                    ui.checkbox(&mut self.settings.record, "Record sessions");
                     ui.end_row();
-                    ui.label("Database");
+                    ui.label("Storage");
                     ui.horizontal(|ui| {
-                        let change = widgets::button_width(ui, "Change…") + ui.spacing().item_spacing.x;
-                        widgets::path_label(ui, &self.settings.db_path, (ui.available_width() - change).max(40.0));
-                        if ui.small_button("Change…").clicked()
-                            && let Some(p) = rfd::FileDialog::new()
-                                .add_filter("SQLite database", &["db", "sqlite", "sqlite3"])
-                                .set_file_name("tkmviewer.db")
-                                .save_file()
-                            {
-                                self.settings.db_path = p;
-                                self.vs.sessions.dirty = true;
-                            }
+                        let before = self.settings.db_backend;
+                        ui.radio_value(&mut self.settings.db_backend, DbBackend::Sqlite, "SQLite file");
+                        ui.radio_value(&mut self.settings.db_backend, DbBackend::Postgres, "PostgreSQL server");
+                        if self.settings.db_backend != before {
+                            self.vs.sessions.dirty = true;
+                        }
                     });
                     ui.end_row();
+                    match self.settings.db_backend {
+                        DbBackend::Sqlite => {
+                            ui.label("Database");
+                            ui.horizontal(|ui| {
+                                let change = widgets::button_width(ui, "Change…") + ui.spacing().item_spacing.x;
+                                widgets::path_label(ui, &self.settings.db_path, (ui.available_width() - change).max(40.0));
+                                if ui.small_button("Change…").clicked()
+                                    && let Some(p) = rfd::FileDialog::new()
+                                        .add_filter("SQLite database", &["db", "sqlite", "sqlite3"])
+                                        .set_file_name("tkmviewer.db")
+                                        .save_file()
+                                {
+                                    self.settings.db_path = p;
+                                    self.vs.sessions.dirty = true;
+                                }
+                            });
+                            ui.end_row();
+                        }
+                        DbBackend::Postgres => {
+                            if self.pg_fields(ui) {
+                                go = true;
+                            }
+                        }
+                    }
                 });
                 ui.label(
                     RichText::new("Polling intervals come from the device (taskmonitor.conf) in its session reply.")
@@ -1122,6 +1191,62 @@ impl TkmApp {
         } else if !open {
             self.show_connect = false;
         }
+    }
+
+    /// PostgreSQL rows of the connect dialog's grid: server and port,
+    /// database, user, password, "Remember password" and a connection test
+    /// that lists the server's sessions in the background.
+    ///
+    /// # Returns
+    /// True when Enter was pressed in a field (connect).
+    fn pg_fields(&mut self, ui: &mut Ui) -> bool {
+        let mut enter = false;
+        let mut check = |r: egui::Response| {
+            if r.lost_focus() && r.ctx.input(|i| i.key_pressed(egui::Key::Enter)) {
+                enter = true;
+            }
+        };
+        let pg = &mut self.settings.pg;
+        ui.label("Server");
+        ui.horizontal(|ui| {
+            check(ui.add(egui::TextEdit::singleline(&mut pg.host).hint_text("host or address").desired_width(150.0)));
+            ui.label("port");
+            ui.add(egui::DragValue::new(&mut pg.port).range(1..=65535));
+        });
+        ui.end_row();
+        ui.label("Database");
+        check(ui.add(egui::TextEdit::singleline(&mut pg.dbname).hint_text("taskmonitor")));
+        ui.end_row();
+        ui.label("User");
+        check(ui.text_edit_singleline(&mut pg.user));
+        ui.end_row();
+        ui.label("Password");
+        check(ui.add(egui::TextEdit::singleline(&mut pg.password).password(true)));
+        ui.end_row();
+        ui.label("");
+        ui.checkbox(&mut self.settings.pg_remember, "Remember password")
+            .on_hover_text("Stores the password unencrypted in TkmViewer's settings file");
+        ui.end_row();
+        ui.label("");
+        ui.horizontal(|ui| {
+            let st = &mut self.vs.sessions;
+            if ui.add_enabled(!st.is_loading(), egui::Button::new("Test connection")).clicked() {
+                st.dirty = true;
+            }
+            if st.is_loading() {
+                ui.spinner();
+            } else if st.target.as_ref() == Some(&self.settings.db()) {
+                match &st.error {
+                    Some(e) => ui.label(RichText::new(e).color(color::yellow())),
+                    None => {
+                        let n = st.rows.len();
+                        ui.label(RichText::new(format!("Connected: {n} session{}", if n == 1 { "" } else { "s" })).color(color::green()))
+                    }
+                };
+            }
+        });
+        ui.end_row();
+        enter
     }
 
     /// Application settings. Changes apply at once and are saved with the
@@ -1252,7 +1377,7 @@ impl TkmApp {
             ui.set_width(width);
             ui.heading("Sessions");
             ui.add_space(6.0);
-            open_row = sessions::show(ui, &mut self.settings.db_path, live_hash.as_deref(), connected, &mut self.vs.sessions, table_h);
+            open_row = sessions::show(ui, &mut self.settings, live_hash.as_deref(), connected, &mut self.vs.sessions, table_h);
             ui.add_space(8.0);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui.button("Close").clicked() {
@@ -1434,8 +1559,17 @@ impl eframe::App for TkmApp {
     }
 
     /// Stores [`Settings`]; eframe calls this periodically and at exit.
+    ///
+    /// The PostgreSQL password is left out unless the user asked to
+    /// remember it.
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
-        eframe::set_value(storage, eframe::APP_KEY, &self.settings);
+        if self.settings.pg_remember {
+            eframe::set_value(storage, eframe::APP_KEY, &self.settings);
+        } else {
+            let password = std::mem::take(&mut self.settings.pg.password);
+            eframe::set_value(storage, eframe::APP_KEY, &self.settings);
+            self.settings.pg.password = password;
+        }
     }
 }
 

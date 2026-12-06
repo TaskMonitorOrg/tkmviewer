@@ -453,8 +453,9 @@ mod tests {
         let lists: [&[u32]; 4] = [&[1, 2, 3], &[1, 3, 7], &[1, 7, 8, 9], &[1, 9]];
         let path = std::env::temp_dir().join(format!("tkmviewer-test-{}-churn.db", std::process::id()));
         let _ = std::fs::remove_file(&path);
+        let db = store::DbTarget::Sqlite(path.clone());
         {
-            let rec = store::Recorder::open(&path).unwrap();
+            let rec = store::Recorder::open(&db).unwrap();
             rec.begin_session(monitor::SessionInfo { hash: "churn".into(), ..Default::default() }, Default::default(), 0);
             for (i, list) in lists.iter().enumerate() {
                 let t = 100 + 2 * i as u64;
@@ -464,9 +465,9 @@ mod tests {
             }
             rec.end_session(200);
         }
-        let row = store::list_sessions(&path).unwrap().remove(0);
+        let row = store::list_sessions(&db).unwrap().remove(0);
         let mut got = vec![];
-        store::load_session(&path, row.id, |s| got.push(s), |_| {}).unwrap();
+        store::load_session(&db, row.id, |s| got.push(s), |_| {}).unwrap();
         let _ = std::fs::remove_file(&path);
         let samples: Vec<Arc<Sample>> = {
             let mut v = got;

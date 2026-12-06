@@ -9,7 +9,8 @@
 //! `TKMVIEWER_SNAPSHOT_TIME` (time source), `TKMVIEWER_SNAPSHOT_PICK=N` (pick
 //! the time N seconds before the charts' right edge, as a click would),
 //! `TKMVIEWER_SNAPSHOT_SETTINGS`
-//! (open the settings window), `TKMVIEWER_SNAPSHOT_SESSIONS` (open the
+//! (open the settings window), `TKMVIEWER_SNAPSHOT_CONNECT` (open the connect
+//! dialog), `TKMVIEWER_SNAPSHOT_SESSIONS` (open the
 //! sessions window), `TKMVIEWER_SNAPSHOT_ABOUT` (open the About window) and `TKMVIEWER_THEME` (light or dark).
 //!
 //! # See also

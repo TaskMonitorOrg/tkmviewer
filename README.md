@@ -4,7 +4,8 @@ A rewrite of TkmViewer in Rust with [egui](https://github.com/emilk/egui).
 Instead of only opening TkmReader SQLite files, it connects to a
 [TaskMonitor](https://gitlab.com/taskmonitor/taskmonitor) device over TCP,
 shows its data live in htop/btop-style views, and records every connection as
-a session in a SQLite file that uses the same schema TkmReader writes.
+a session in a SQLite file that uses the same schema TkmReader writes, or in a
+PostgreSQL database with the tables TkmCollector writes.
 
 ## Features
 
@@ -30,6 +31,16 @@ a session in a SQLite file that uses the same schema TkmReader writes.
   the sessions in the database; open one to browse it with the same views,
   or delete it. Databases recorded by `tkmreader` open here too. The window
   closes when a session is opened, on Close or on Esc.
+- **SQLite or PostgreSQL storage.** The connect dialog picks where sessions
+  are recorded and listed: an SQLite file, or a PostgreSQL server (host,
+  port, database, user, password; "Test connection" lists its sessions).
+  PostgreSQL uses the same tables as
+  [tkm-collector](https://gitlab.com/taskmonitor/tkm-collector)'s
+  `PQDatabase`, so sessions recorded by the collector show up in the session
+  picker and the sessions window, and the collector can share the database.
+  The password is kept only while the app runs unless "Remember password" is
+  ticked (it is then stored unencrypted in the settings file). Connections
+  are plain TCP (no TLS yet).
 - **Saved sessions with a timeline.** When no live session is running, the
   sessions window opens any recorded session. A timeline strip
   shows CPU total over the whole session on the device's SystemTime; click or
@@ -56,6 +67,8 @@ cargo run --release -- board@192.168.1.10:3357
 
 Without an argument the app opens the connect dialog. `--db FILE` picks the
 database; the default is `tkmviewer/tkmviewer.db` in the platform data folder.
+`--db postgresql://USER@HOST[:PORT]/DBNAME` uses a PostgreSQL database
+instead, with the password from the `PGPASSWORD` environment variable.
 
 ### Settings
 
@@ -126,10 +139,18 @@ connects without the GUI, records for N seconds and prints a summary:
 cargo run --example headless_record -- 127.0.0.1:3357 10 out.db
 ```
 
+The database argument also takes a `postgresql://USER@HOST[:PORT]/DBNAME`
+URL (password from `PGPASSWORD`). The store tests run their round trip
+against a PostgreSQL server too when `TKMVIEWER_TEST_PG` holds such a URL:
+
+```bash
+TKMVIEWER_TEST_PG=postgresql://USER@HOST/DBNAME PGPASSWORD=... cargo test --lib postgres
+```
+
 ## Packaging
 
 Both packages run sandboxed with only what the app needs: outgoing TCP to
-TaskMonitor devices, and the database files. The default database lives in
+TaskMonitor devices and PostgreSQL servers, and the database files. The default database lives in
 the app's own private folder; any other database is opened or created
 through the system file dialog, which grants access to the chosen file only.
 
@@ -154,7 +175,7 @@ sandbox entitlements:
 | Entitlement | Why |
 | --- | --- |
 | `com.apple.security.app-sandbox` | App Sandbox on |
-| `com.apple.security.network.client` | outgoing TCP to devices |
+| `com.apple.security.network.client` | outgoing TCP to devices and PostgreSQL servers |
 | `com.apple.security.files.user-selected.read-write` | databases picked in the open or save panel |
 
 Entitlements take effect only when the bundle is signed, so the unsigned
@@ -363,11 +384,11 @@ variables.
 | `proto` | prost types from the vendored LibTaskMonitor 1.1.3 `.proto` files |
 | `wire` | frame codec (`varint32 N`, body, padding to `N + 8`) and `Any` packing |
 | `client` | TCP session state machine on its own thread |
-| `store` | SQLite recorder thread and reader (TkmReader schema) |
+| `store` | recorder thread and reader for SQLite (TkmReader schema) and PostgreSQL (TkmCollector schema) |
 | `model` | bounded time series, rates from cumulative counters, latest snapshots |
 | `ui` | eframe app and the six views |
 
-Network and SQLite run on background threads; the UI drains a channel and is
+Network and database work run on background threads; the UI drains a channel and is
 repainted when a sample lands.
 
 ## Internal API documentation
@@ -429,8 +450,10 @@ it shares the crate name with the library; read them in the source.
 - `TKMVIEWER_SNAPSHOT_DIR=dir` makes the app visit every tab, save a PPM
   screenshot of each and quit (used for UI checks).
   `TKMVIEWER_SNAPSHOT_SIZE=WxH` sets the window size and
-  `TKMVIEWER_SNAPSHOT_SETTINGS=1` or `TKMVIEWER_SNAPSHOT_SESSIONS=1` opens the
-  settings or sessions window for the shots.
+  `TKMVIEWER_SNAPSHOT_SETTINGS=1`, `TKMVIEWER_SNAPSHOT_SESSIONS=1` or
+  `TKMVIEWER_SNAPSHOT_CONNECT=1` opens the settings, sessions or connect
+  window for the shots.
+- PostgreSQL connections are plain TCP; TLS (`sslmode`) is not supported yet.
 
 ## License
 

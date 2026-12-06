@@ -3,8 +3,11 @@
 //! Connect to a device without the GUI, record for N seconds, print a summary.
 //!
 //! ```text
-//! cargo run --example headless_record -- HOST[:PORT] SECONDS DB_FILE
+//! cargo run --example headless_record -- HOST[:PORT] SECONDS DB
 //! ```
+//!
+//! DB is an SQLite file or a `postgresql://USER@HOST[:PORT]/DBNAME` URL
+//! (password from `PGPASSWORD`).
 //!
 //! Defaults: `127.0.0.1`, port [`client::DEFAULT_PORT`], 8 seconds,
 //! `headless.db`. After recording it reads the session back with
@@ -15,7 +18,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use tkmviewer::client::{self, ClientConfig, ClientEvent, DeviceTarget};
-use tkmviewer::store::{Recorder, list_sessions, load_session};
+use tkmviewer::store::{DbTarget, Recorder, list_sessions, load_session};
 
 /// Records, stops the client, then lists the sessions and counts the
 /// samples read back.
@@ -32,7 +35,7 @@ fn main() {
         None => ("127.0.0.1".into(), client::DEFAULT_PORT),
     };
     let secs: u64 = args.get(1).and_then(|s| s.parse().ok()).unwrap_or(8);
-    let db = std::path::PathBuf::from(args.get(2).cloned().unwrap_or_else(|| "headless.db".into()));
+    let db = DbTarget::from_arg(args.get(2).map(String::as_str).unwrap_or("headless.db"));
 
     let rec = Arc::new(Recorder::open(&db).expect("open db"));
     let samples = Arc::new(AtomicU64::new(0));
