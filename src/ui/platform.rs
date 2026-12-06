@@ -78,9 +78,7 @@ pub fn titlebar_inset() -> f32 {
 }
 
 /// True where the app draws into the title bar: the macOS unified title bar
-/// or the Linux header bar. The window title is not shown there, so the app
-/// name label in the top bar is left out too, and the top bar moves the
-/// window.
+/// or the Linux header bar. The top bar moves the window there.
 pub fn unified_titlebar() -> bool {
     OS == Os::MacOs || client_decorations()
 }

@@ -771,13 +771,6 @@ impl TkmApp {
                 headerbar::buttons(ui, &headerbar::layout().left);
                 ui.add_space(8.0);
             }
-            // With a unified title bar the window has no title, and the app
-            // name would only push the tabs aside; elsewhere the OS title bar
-            // already names the window.
-            if !platform::unified_titlebar() {
-                ui.label(RichText::new("TkmViewer").strong().color(color::accent_text()));
-                ui.add_space(12.0);
-            }
             for t in Tab::ALL {
                 let sel = self.settings.tab == t;
                 let text = RichText::new(t.label());
