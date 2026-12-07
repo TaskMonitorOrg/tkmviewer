@@ -3,3 +3,8 @@
 *.db
 /packaging/linux/generated-cargo-sources.json
 .DS_Store
+# snapcraft
+/parts
+/stage
+/prime
+*.snap

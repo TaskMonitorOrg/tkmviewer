@@ -149,10 +149,12 @@ TKMVIEWER_TEST_PG=postgresql://USER@HOST/DBNAME PGPASSWORD=... cargo test --lib 
 
 ## Packaging
 
-Both packages run sandboxed with only what the app needs: outgoing TCP to
-TaskMonitor devices and PostgreSQL servers, and the database files. The default database lives in
-the app's own private folder; any other database is opened or created
-through the system file dialog, which grants access to the chosen file only.
+The macOS, Flatpak and Snap packages run sandboxed with only what the app
+needs: outgoing TCP to TaskMonitor devices and PostgreSQL servers, and the
+database files. The default database lives in the app's own private folder.
+In the macOS and Flatpak packages any other database is opened or created
+through the system file dialog, which grants access to the chosen file only;
+the snap can also reach the home folder and removable media directly.
 
 ### macOS: app bundle
 
@@ -290,6 +292,62 @@ accent.
 References: [Flatpak manifests](https://docs.flatpak.org/en/latest/manifests.html),
 [Sandbox permissions](https://docs.flatpak.org/en/latest/sandbox-permissions.html),
 [flatpak-cargo-generator](https://github.com/flatpak/flatpak-builder-tools/tree/master/cargo).
+
+### Linux: Snap
+
+The snap targets Ubuntu 24.04 LTS (`base: core24`) on amd64 and arm64. Build
+it on Ubuntu (or any Linux with snapd); snapcraft cannot build snaps on
+macOS. Install snapcraft and LXD, which snapcraft builds in by default:
+
+```bash
+sudo snap install snapcraft --classic
+sudo snap install lxd
+sudo lxd init --auto
+sudo usermod -aG lxd "$USER"   # then log out and back in
+```
+
+Then, from the repository root:
+
+```bash
+snapcraft pack
+sudo snap install --dangerous ./tkmviewer_*_amd64.snap
+tkmviewer
+```
+
+`snapcraft pack` downloads an Ubuntu 24.04 build container, installs Rust
+stable with rustup inside it (the 24.04 archive's Rust is older than
+edition 2024 needs) and writes `tkmviewer_<version>_<arch>.snap`, with the
+version taken from `Cargo.toml`. Without LXD, `snapcraft pack
+--destructive-mode` builds directly on an Ubuntu 24.04 host instead.
+`--dangerous` is needed because a locally built snap is not signed by the
+Snap Store. On first install snapd also installs the `mesa-2404` snap, which
+provides the GPU drivers. `snapcraft clean` removes the build container.
+
+The recipe is `snap/snapcraft.yaml`; it reuses the desktop file and icons
+from `packaging/linux` and `assets/icon`. The snap is strictly confined, with
+these plugs:
+
+| Plug | Why |
+| --- | --- |
+| `desktop`, `desktop-legacy`, `wayland`, `x11` | the window, fonts and the file dialog portal |
+| `opengl`, plus `mesa-2404` through the `gpu` extension | GPU rendering (wgpu over Vulkan or OpenGL) |
+| `network` | TCP to devices and PostgreSQL servers |
+| `home` | SQLite databases in the home folder (not hidden files or folders) |
+| `removable-media` | SQLite databases under `/media` and `/mnt` |
+
+All of them connect automatically except `removable-media`, which a locally
+installed snap needs connected by hand:
+
+```bash
+sudo snap connect tkmviewer:removable-media
+```
+
+The default database is in
+`~/snap/tkmviewer/current/.local/share/tkmviewer/`.
+
+References: [Snapcraft Rust plugin](https://documentation.ubuntu.com/craft-parts/latest/common/craft-parts/reference/plugins/rust_plugin/),
+[GPU extension](https://ubuntu.com/docs/snapcraft/latest/reference/extensions/gpu-extension/),
+[Supported interfaces](https://snapcraft.io/docs/supported-interfaces).
 
 ### Windows
 

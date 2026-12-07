@@ -52,8 +52,9 @@ protoc-bin-vendored = "3"
 # Embeds the application icon into tkmviewer.exe (Windows targets only).
 winresource = "0.1"
 
-# Packages: packaging/macos/build-app.sh (TkmViewer.app) and
-# packaging/linux/ro.tribootech.taskmonitor.viewer.yml (Flatpak); see README.
+# Packages: packaging/macos/build-app.sh (TkmViewer.app),
+# packaging/linux/ro.tribootech.taskmonitor.viewer.yml (Flatpak) and
+# snap/snapcraft.yaml (Snap); see README.
 
 [profile.release]
 opt-level = 3

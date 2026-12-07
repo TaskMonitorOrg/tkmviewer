@@ -1,0 +1,99 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# Snap package for TkmViewer on Ubuntu 24.04 LTS (core24). Build it with
+# `snapcraft pack` from the repository root (see README.md, "Linux: Snap").
+name: tkmviewer
+title: TkmViewer
+summary: Live viewer and recorder for TaskMonitor devices
+description: |
+  TkmViewer connects to a TaskMonitor device over TCP, shows its data live
+  and records every connection as a session in a SQLite database that uses
+  the TkmReader schema, or in a PostgreSQL database with the TkmCollector
+  tables.
+
+  - Overview with CPU, memory, pressure, top processes, disks and process events
+  - Sortable process and context tables with history
+  - Memory, disk and wireless details
+  - Recorded sessions with a timeline to browse them later
+license: GPL-3.0-or-later
+website: https://gitlab.com/taskmonitor/tkmviewer-rs
+issues: https://gitlab.com/taskmonitor/tkmviewer-rs/-/issues
+icon: assets/icon/tkmviewer.svg
+# The version comes from Cargo.toml (see the tkmviewer part).
+adopt-info: tkmviewer
+
+base: core24
+grade: devel
+confinement: strict
+
+platforms:
+  amd64:
+  arm64:
+
+apps:
+  tkmviewer:
+    command: bin/tkmviewer
+    desktop: usr/share/applications/ro.tribootech.taskmonitor.viewer.desktop
+    # gpu adds the mesa-2404 content snap (OpenGL, EGL and Vulkan drivers)
+    # and the wrapper that points the loaders at it.
+    extensions: [gpu]
+    environment:
+      # winit and wgpu dlopen the Wayland, X11, xkbcommon and Vulkan
+      # libraries staged below.
+      LD_LIBRARY_PATH: $SNAP/usr/lib/$CRAFT_ARCH_TRIPLET_BUILD_FOR:${LD_LIBRARY_PATH:-}
+      XCURSOR_PATH: $SNAP/usr/share/icons
+      XKB_CONFIG_ROOT: $SNAP/usr/share/X11/xkb
+    plugs:
+      # The window: Wayland, with X11 where Wayland is not available.
+      - desktop
+      - desktop-legacy
+      - wayland
+      - x11
+      # GPU rendering (wgpu over Vulkan or OpenGL).
+      - opengl
+      # TCP to TaskMonitor devices and PostgreSQL servers.
+      - network
+      # SQLite databases in the home folder or on USB drives
+      # (removable-media must be connected by hand, see README).
+      - home
+      - removable-media
+
+parts:
+  tkmviewer:
+    plugin: rust
+    source: .
+    # Toolchain from rustup: Cargo.toml uses edition 2024, newer than the
+    # Rust in the 24.04 archive. protoc comes from protoc-bin-vendored.
+    rust-channel: stable
+    build-packages:
+      - pkg-config
+      - libxkbcommon-dev
+      - libwayland-dev
+    stage-packages:
+      - libvulkan1
+      - libwayland-client0
+      - libwayland-cursor0
+      - libwayland-egl1
+      - libxkbcommon0
+      - libxkbcommon-x11-0
+      - xkb-data
+      - libx11-6
+      - libx11-xcb1
+      - libxcb1
+      - libxcursor1
+      - libxi6
+      - libxrandr2
+      - dmz-cursor-theme
+    override-pull: |
+      craftctl default
+      craftctl set version="$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)"
+    override-build: |
+      craftctl default
+      install -Dm644 packaging/linux/ro.tribootech.taskmonitor.viewer.desktop \
+        "$CRAFT_PART_INSTALL/usr/share/applications/ro.tribootech.taskmonitor.viewer.desktop"
+      install -Dm644 assets/icon/tkmviewer.svg \
+        "$CRAFT_PART_INSTALL/usr/share/icons/hicolor/scalable/apps/ro.tribootech.taskmonitor.viewer.svg"
+      for s in 16 24 32 48 64 128 256 512; do
+        install -Dm644 "assets/icon/png/tkmviewer-$s.png" \
+          "$CRAFT_PART_INSTALL/usr/share/icons/hicolor/${s}x${s}/apps/ro.tribootech.taskmonitor.viewer.png"
+      done
