@@ -33,6 +33,7 @@ pub mod platform;
 mod processes;
 mod sessions;
 mod snapshot;
+pub mod themes;
 mod timeline;
 pub mod widgets;
 
@@ -49,6 +50,7 @@ use crate::model::Model;
 use crate::proto::{SCHEMA_VERSION, monitor};
 use crate::sample::{Sample, TimeSource, now_secs};
 use crate::store::{DbTarget, PgConfig, Recorder, SessionRow};
+use themes::ColorTheme;
 use timeline::Saved;
 use widgets::{PlotWindow, View, color};
 
@@ -155,8 +157,10 @@ pub enum DbBackend {
 #[derive(serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct Settings {
-    /// Application theme (settings window).
+    /// Light/dark appearance of the native look (settings window).
     pub theme: AppTheme,
+    /// Native look or a hardcoded color theme (settings window).
+    pub color_theme: ColorTheme,
     /// Chart clock used at every start (settings window).
     pub default_time_source: TimeSource,
     /// Chart window in seconds used at every start (settings window; 0 = all).
@@ -225,6 +229,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             theme: AppTheme::System,
+            color_theme: ColorTheme::Native,
             default_time_source: TimeSource::Monotonic,
             default_window_secs: 300,
             target: DeviceTarget::default(),
@@ -452,7 +457,7 @@ impl TkmApp {
         }
         settings.time_source = settings.default_time_source;
         settings.window_secs = settings.default_window_secs;
-        platform::apply_theme(&cc.egui_ctx, settings.theme.preference());
+        platform::apply_theme(&cc.egui_ctx, settings.theme.preference(), settings.color_theme);
         let (tx, rx) = mpsc::channel();
         let mut app = Self {
             settings,
@@ -1261,15 +1266,29 @@ impl TkmApp {
             ui.add_space(8.0);
             let s = &mut self.settings;
             egui::Grid::new("settings_grid").num_columns(2).spacing([16.0, 10.0]).show(ui, |ui| {
+                let before = (s.theme, s.color_theme);
                 ui.label("Theme");
-                let before = s.theme;
-                egui::ComboBox::from_id_salt("set_theme").width(200.0).selected_text(s.theme.label()).show_ui(ui, |ui| {
-                    for t in AppTheme::ALL {
-                        ui.selectable_value(&mut s.theme, t, t.label());
+                egui::ComboBox::from_id_salt("set_color_theme").width(200.0).selected_text(s.color_theme.label()).show_ui(ui, |ui| {
+                    for t in ColorTheme::ALL {
+                        ui.selectable_value(&mut s.color_theme, t, t.label());
                     }
                 });
-                if s.theme != before {
-                    platform::apply_theme(ctx, s.theme.preference());
+                ui.end_row();
+
+                // Color themes are dark, so light/dark only applies to Native.
+                let native = s.color_theme == ColorTheme::Native;
+                ui.add_enabled(native, egui::Label::new("Appearance"));
+                ui.add_enabled_ui(native, |ui| {
+                    egui::ComboBox::from_id_salt("set_theme").width(200.0).selected_text(s.theme.label()).show_ui(ui, |ui| {
+                        for t in AppTheme::ALL {
+                            ui.selectable_value(&mut s.theme, t, t.label());
+                        }
+                    });
+                })
+                .response
+                .on_disabled_hover_text("Color themes are dark; light and dark apply to the Native theme.");
+                if (s.theme, s.color_theme) != before {
+                    platform::apply_theme(ctx, s.theme.preference(), s.color_theme);
                 }
                 ui.end_row();
 
@@ -1584,5 +1603,16 @@ mod tests {
         assert_eq!(s.window_secs, 60);
         let s: Settings = ron::from_str("(tab: Memory)").unwrap();
         assert_eq!(s.tab, Tab::Memory);
+    }
+
+    #[test]
+    fn color_theme_defaults_to_native_and_round_trips() {
+        let s: Settings = ron::from_str("(theme: Dark)").unwrap();
+        assert_eq!(s.color_theme, ColorTheme::Native);
+        let mut s = Settings::default();
+        assert_eq!(s.color_theme, ColorTheme::Native);
+        s.color_theme = ColorTheme::Nord;
+        let back: Settings = ron::from_str(&ron::to_string(&s).unwrap()).unwrap();
+        assert_eq!(back.color_theme, ColorTheme::Nord);
     }
 }

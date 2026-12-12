@@ -9,7 +9,8 @@
 //!
 //! `main` passes [`native_options`] to `eframe::run_native`; [`crate::ui::TkmApp::new`]
 //! calls [`setup`] once and then [`apply_theme`] with the saved theme; every
-//! frame calls [`sync_theme`].
+//! frame calls [`sync_theme`]. A color theme ([`super::themes`]) swaps the
+//! colors but keeps the native fonts and metrics.
 //!
 //! # See also
 //!
@@ -23,6 +24,7 @@ use std::sync::Arc;
 
 use egui::{Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Stroke, TextStyle, Theme, Visuals};
 
+use super::themes::ColorTheme;
 use super::widgets::color;
 
 /// Application id in reverse-domain form: the Flatpak id, the macOS bundle
@@ -147,23 +149,37 @@ pub fn setup(ctx: &egui::Context) {
             style.interaction.selectable_labels = false;
         });
     }
-    apply_theme(ctx, egui::ThemePreference::System);
+    apply_theme(ctx, egui::ThemePreference::System, ColorTheme::Native);
 }
 
-/// Switches the theme; TKMVIEWER_THEME=light|dark overrides the choice
-/// (screenshots, testing).
+/// Switches the theme and color theme, at once and without a restart.
+///
+/// Color themes are dark: with one active, `pref` is ignored. The visuals
+/// of both egui themes are rebuilt from the new palette, so every panel,
+/// window and widget changes on the next frame. TKMVIEWER_THEME=light|dark
+/// and TKMVIEWER_COLOR_THEME=native|gruvbox|dracula|nord|monokai override
+/// the choices (screenshots, testing).
 ///
 /// # Arguments
 ///
 /// * `ctx` - egui context.
 /// * `pref` - System, Light or Dark (see [`crate::ui::AppTheme`]).
-pub fn apply_theme(ctx: &egui::Context, pref: egui::ThemePreference) {
+/// * `theme` - Native or one of the hardcoded color themes.
+pub fn apply_theme(ctx: &egui::Context, pref: egui::ThemePreference, theme: ColorTheme) {
+    let theme = std::env::var("TKMVIEWER_COLOR_THEME").ok().and_then(|n| ColorTheme::from_name(&n)).unwrap_or(theme);
+    color::set_theme(theme);
+    for t in [Theme::Dark, Theme::Light] {
+        color::set_dark(t == Theme::Dark);
+        ctx.style_mut_of(t, |style| style.visuals = visuals(t));
+    }
     let pref = match std::env::var("TKMVIEWER_THEME").as_deref() {
+        _ if theme.palette().is_some() => egui::ThemePreference::Dark,
         Ok("light") => egui::ThemePreference::Light,
         Ok("dark") => egui::ThemePreference::Dark,
         _ => pref,
     };
     ctx.set_theme(pref);
+    sync_theme(ctx);
 }
 
 /// Call every frame: keeps the palette in step with the active theme.
@@ -173,7 +189,8 @@ pub fn sync_theme(ctx: &egui::Context) {
 
 /// Widget visuals for one theme: accent-colored selection and hyperlinks,
 /// platform corner radii and surface colors ([`surfaces`]), and subtle
-/// borders.
+/// borders. With a color theme active, the surfaces, widget fills and text
+/// come from its palette instead.
 ///
 /// # Arguments
 ///
@@ -181,6 +198,8 @@ pub fn sync_theme(ctx: &egui::Context) {
 fn visuals(theme: Theme) -> Visuals {
     let dark = theme == Theme::Dark;
     let mut v = if dark { Visuals::dark() } else { Visuals::light() };
+    let palette = color::palette();
+    let rgb = |c: u32| Color32::from_rgb((c >> 16) as u8, (c >> 8) as u8, c as u8);
     let accent = color::accent();
     let radius = match OS {
         Os::MacOs => 6,
@@ -190,11 +209,27 @@ fn visuals(theme: Theme) -> Visuals {
     v.panel_fill = color::bg();
     v.window_fill = color::panel_bg();
     v.faint_bg_color = if dark { Color32::from_white_alpha(6) } else { Color32::from_black_alpha(8) };
-    v.extreme_bg_color = if dark { Color32::from_gray(0x16) } else { Color32::WHITE };
+    v.extreme_bg_color = match palette {
+        Some(p) => rgb(p.extreme),
+        None if dark => Color32::from_gray(0x16),
+        None => Color32::WHITE,
+    };
     v.override_text_color = None;
     v.hyperlink_color = color::accent_text();
-    v.selection.bg_fill = accent.gamma_multiply(if dark { 0.55 } else { 0.35 });
-    v.selection.stroke = Stroke::new(1.0, if dark { Color32::WHITE } else { Color32::BLACK });
+    // Theme accents are lighter than OS accents, so they get a softer fill.
+    v.selection.bg_fill = accent.gamma_multiply(if palette.is_some() { 0.4 } else if dark { 0.55 } else { 0.35 });
+    v.selection.stroke = Stroke::new(
+        1.0,
+        match palette {
+            Some(_) => color::title(),
+            None if dark => Color32::WHITE,
+            None => Color32::BLACK,
+        },
+    );
+    if palette.is_some() {
+        v.warn_fg_color = color::orange();
+        v.error_fg_color = color::red();
+    }
     v.window_corner_radius = CornerRadius::same(if OS == Os::Windows { 8 } else { 10 });
     v.menu_corner_radius = CornerRadius::same(if OS == Os::Windows { 8 } else { 6 });
     v.window_stroke = Stroke::new(1.0, color::border());
@@ -204,14 +239,26 @@ fn visuals(theme: Theme) -> Visuals {
 
     let text = color::title();
     let w = &mut v.widgets;
-    for (wv, strength) in [(&mut w.inactive, 0), (&mut w.hovered, 1), (&mut w.active, 2), (&mut w.open, 1)] {
+    for (wv, strength) in [(&mut w.inactive, 0usize), (&mut w.hovered, 1), (&mut w.active, 2), (&mut w.open, 1)] {
         wv.corner_radius = CornerRadius::same(radius);
         wv.fg_stroke = Stroke::new(1.0, text);
-        let (base, step): (i32, i32) = if dark { (0x3a, 0x0a) } else { (0xff, -0x0c) };
-        let g = (base + step * strength).clamp(0, 255) as u8;
-        wv.weak_bg_fill = Color32::from_gray(g);
-        wv.bg_fill = Color32::from_gray(g);
-        wv.bg_stroke = Stroke::new(1.0, if dark { Color32::from_gray(0x50) } else { Color32::from_gray(0xc8) });
+        let fill = match palette {
+            Some(p) => rgb(p.widget[strength]),
+            None => {
+                let (base, step): (i32, i32) = if dark { (0x3a, 0x0a) } else { (0xff, -0x0c) };
+                Color32::from_gray((base + step * strength as i32).clamp(0, 255) as u8)
+            }
+        };
+        wv.weak_bg_fill = fill;
+        wv.bg_fill = fill;
+        wv.bg_stroke = Stroke::new(
+            1.0,
+            match palette {
+                Some(_) => color::border(),
+                None if dark => Color32::from_gray(0x50),
+                None => Color32::from_gray(0xc8),
+            },
+        );
         wv.expansion = 0.0;
     }
     w.noninteractive.corner_radius = CornerRadius::same(radius);

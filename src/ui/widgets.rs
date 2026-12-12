@@ -15,17 +15,22 @@ use crate::sample::TimeSource;
 
 /// Palette for the current theme. Colors are functions because the app
 /// follows the OS light/dark setting, which can change while it runs; the
-/// accent comes from the OS too (see `platform::accent`).
+/// accent comes from the OS too (see `platform::accent`). A color theme
+/// ([`super::themes::ColorTheme`]) replaces all of them with its palette.
 pub mod color {
-    use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering};
 
     use egui::Color32;
+
+    use crate::ui::themes::{ColorTheme, Palette};
 
     /// Whether the dark palette is active (set each frame by
     /// `platform::sync_theme`).
     static DARK: AtomicBool = AtomicBool::new(true);
     /// 0xRRGGBB plus 0x1000000 when set.
     static ACCENT: AtomicU32 = AtomicU32::new(0);
+    /// Active color theme, as [`ColorTheme::index`] (0 = native).
+    static THEME: AtomicU8 = AtomicU8::new(0);
     /// Window, card and border colors of the host platform: [dark, light].
     static SURFACES: [[AtomicU32; 3]; 2] = [
         [AtomicU32::new(0x1e1e1e), AtomicU32::new(0x262626), AtomicU32::new(0x3a3a3a)],
@@ -39,6 +44,23 @@ pub mod color {
     /// A color to `0xRRGGBB` (alpha dropped).
     fn pack(c: Color32) -> u32 {
         (c.r() as u32) << 16 | (c.g() as u32) << 8 | c.b() as u32
+    }
+
+    /// Selects a color theme; [`ColorTheme::Native`] gives back the
+    /// platform palette.
+    pub fn set_theme(t: ColorTheme) {
+        THEME.store(t.index(), Ordering::Relaxed);
+    }
+    /// The active color theme's palette; `None` for the native look.
+    pub fn palette() -> Option<&'static Palette> {
+        ColorTheme::from_index(THEME.load(Ordering::Relaxed)).palette()
+    }
+    /// The palette's color picked by `f`, or `native` without a color theme.
+    fn themed(f: fn(&Palette) -> u32, native: impl FnOnce() -> Color32) -> Color32 {
+        match palette() {
+            Some(p) => rgb(f(p)),
+            None => native(),
+        }
     }
 
     /// Selects the dark (`true`) or light palette.
@@ -66,6 +88,9 @@ pub mod color {
     }
     /// Surface `j` (0 window, 1 card, 2 border) of the active theme.
     fn surface(j: usize) -> Color32 {
+        if let Some(p) = palette() {
+            return rgb([p.bg, p.card, p.border][j]);
+        }
         rgb(SURFACES[usize::from(!is_dark())][j].load(Ordering::Relaxed))
     }
     /// The dark or light variant, by active theme.
@@ -75,13 +100,19 @@ pub mod color {
 
     /// The OS accent color, or a blue that suits the theme.
     pub fn accent() -> Color32 {
-        let a = ACCENT.load(Ordering::Relaxed);
-        if a != 0 { rgb(a & 0xff_ffff) } else { pick(0x0a84ff, 0x007aff) }
+        themed(|p| p.accent, || {
+            let a = ACCENT.load(Ordering::Relaxed);
+            if a != 0 { rgb(a & 0xff_ffff) } else { pick(0x0a84ff, 0x007aff) }
+        })
     }
     /// Accent for text: the raw accent can be too dark on dark backgrounds
     /// (or too light on light ones), so it is blended toward the text color.
     pub fn accent_text() -> Color32 {
         let a = accent();
+        if palette().is_some() {
+            // Theme accents are chosen to read on the theme's surfaces.
+            return a;
+        }
         let toward = if is_dark() { Color32::WHITE } else { Color32::BLACK };
         let lum = (a.r() as u32 * 3 + a.g() as u32 * 6 + a.b() as u32) / 10;
         let t = if is_dark() { if lum < 110 { 0.45 } else { 0.15 } } else if lum > 150 { 0.4 } else { 0.0 };
@@ -89,11 +120,11 @@ pub mod color {
     }
     /// Primary text (labelColor in AppKit terms).
     pub fn title() -> Color32 {
-        pick(0xf2f2f2, 0x1d1d1f)
+        themed(|p| p.text, || pick(0xf2f2f2, 0x1d1d1f))
     }
     /// Secondary text: captions, units, less important values.
     pub fn dim() -> Color32 {
-        pick(0x98989d, 0x6e6e73)
+        themed(|p| p.dim, || pick(0x98989d, 0x6e6e73))
     }
     /// Window background.
     pub fn bg() -> Color32 {
@@ -109,42 +140,42 @@ pub mod color {
     }
     /// Unfilled part of meter bars.
     pub fn track() -> Color32 {
-        pick(0x3a3a3c, 0xdcdce0)
+        themed(|p| p.track, || pick(0x3a3a3c, 0xdcdce0))
     }
     /// System green (Apple HIG system colors, adjusted per theme).
     ///
     /// The color functions below follow Apple's system palette:
     /// <https://developer.apple.com/design/human-interface-guidelines/color>
     pub fn green() -> Color32 {
-        pick(0x32d74b, 0x248a3d)
+        themed(|p| p.green, || pick(0x32d74b, 0x248a3d))
     }
     /// System yellow (dark brown-orange in light mode, readable as text).
     pub fn yellow() -> Color32 {
-        pick(0xffd60a, 0xa05a00)
+        themed(|p| p.yellow, || pick(0xffd60a, 0xa05a00))
     }
     /// System red.
     pub fn red() -> Color32 {
-        pick(0xff453a, 0xd70015)
+        themed(|p| p.red, || pick(0xff453a, 0xd70015))
     }
     /// System blue.
     pub fn blue() -> Color32 {
-        pick(0x0a84ff, 0x0040dd)
+        themed(|p| p.blue, || pick(0x0a84ff, 0x0040dd))
     }
     /// System purple.
     pub fn purple() -> Color32 {
-        pick(0xbf5af2, 0x8944ab)
+        themed(|p| p.purple, || pick(0xbf5af2, 0x8944ab))
     }
     /// System orange.
     pub fn orange() -> Color32 {
-        pick(0xff9f0a, 0xc93400)
+        themed(|p| p.orange, || pick(0xff9f0a, 0xc93400))
     }
     /// System cyan.
     pub fn cyan() -> Color32 {
-        pick(0x64d2ff, 0x0071a4)
+        themed(|p| p.cyan, || pick(0x64d2ff, 0x0071a4))
     }
     /// System pink.
     pub fn pink() -> Color32 {
-        pick(0xff375f, 0xd30f45)
+        themed(|p| p.pink, || pick(0xff375f, 0xd30f45))
     }
     /// Distinct colors for chart series.
     ///
@@ -161,11 +192,16 @@ pub mod color {
 /// * `pct` - Load in percent; clamped to 0..=100.
 ///
 /// # Returns
-/// System green at 0, yellow at 50, red at 100, interpolated between.
+/// System green at 0, yellow at 50, red at 100, interpolated between; the
+/// color theme's green, yellow and red when one is active.
 pub fn load_color(pct: f64) -> Color32 {
     let p = (pct / 100.0).clamp(0.0, 1.0) as f32;
     // System green/yellow/red: saturated fills read well on light and dark.
-    let (green, yellow, red) = (Color32::from_rgb(0x34, 0xc7, 0x59), Color32::from_rgb(0xff, 0xcc, 0x00), Color32::from_rgb(0xff, 0x3b, 0x30));
+    let (green, yellow, red) = if color::palette().is_some() {
+        (color::green(), color::yellow(), color::red())
+    } else {
+        (Color32::from_rgb(0x34, 0xc7, 0x59), Color32::from_rgb(0xff, 0xcc, 0x00), Color32::from_rgb(0xff, 0x3b, 0x30))
+    };
     let (a, b, t) = if p < 0.5 { (green, yellow, p * 2.0) } else { (yellow, red, (p - 0.5) * 2.0) };
     let l = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t) as u8;
     Color32::from_rgb(l(a.r(), b.r()), l(a.g(), b.g()), l(a.b(), b.b()))
@@ -255,7 +291,7 @@ pub enum Mode {
 /// * `c` - Center of the mark.
 /// * `h` - Height of the mark; it is 1.25 `h` wide.
 fn paint_live(p: &egui::Painter, c: egui::Pos2, h: f32) {
-    let green = Color32::from_rgb(0x34, 0xc7, 0x59);
+    let green = if color::palette().is_some() { color::green() } else { Color32::from_rgb(0x34, 0xc7, 0x59) };
     let stroke = Stroke::new((h * 0.11).max(1.5), green);
     let arc = |r: f32, from: f32, to: f32| -> Vec<egui::Pos2> {
         (0..=12).map(|i| from + (to - from) * i as f32 / 12.0).map(|a| c + r * Vec2::angled(a)).collect()
@@ -316,7 +352,7 @@ pub fn mode_icon(ui: &mut Ui, mode: Mode) -> egui::Response {
     match mode {
         Mode::Live => paint_live(p, c, h),
         Mode::Saved => {
-            let amber = Color32::from_rgb(0xff, 0xb3, 0x00);
+            let amber = if color::palette().is_some() { color::yellow() } else { Color32::from_rgb(0xff, 0xb3, 0x00) };
             let stroke = Stroke::new((h * 0.10).max(1.4), amber);
             let (w, ry) = (h * 0.62, h * 0.13);
             let (top, bot) = (rect.top() + h * 0.18, rect.bottom() - h * 0.18);

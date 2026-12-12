@@ -11,7 +11,8 @@
 //! `TKMVIEWER_SNAPSHOT_SETTINGS`
 //! (open the settings window), `TKMVIEWER_SNAPSHOT_CONNECT` (open the connect
 //! dialog), `TKMVIEWER_SNAPSHOT_SESSIONS` (open the
-//! sessions window), `TKMVIEWER_SNAPSHOT_ABOUT` (open the About window) and `TKMVIEWER_THEME` (light or dark).
+//! sessions window), `TKMVIEWER_SNAPSHOT_ABOUT` (open the About window), `TKMVIEWER_THEME` (light or dark)
+//! and `TKMVIEWER_COLOR_THEME` (a color theme by name).
 //!
 //! # See also
 //! PPM format: <https://netpbm.sourceforge.net/doc/ppm.html>

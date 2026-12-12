@@ -108,7 +108,18 @@ X11):
   On Linux the desktop file of that name gives the window its name and icon
   (see Packaging).
 
-`TKMVIEWER_THEME=light` or `dark` overrides the theme setting.
+### Themes
+
+Settings → Theme picks the look. **Native** (the default) is the platform look
+described above, light or dark as chosen under Appearance. **Gruvbox**,
+**Dracula**, **Nord** and **Monokai** are hardcoded dark color themes
+(`src/ui/themes.rs`): they recolor the main window, panels, dialogs, widgets,
+meters and chart series, and apply at once. Fonts, sizes and corner radii stay
+native, and so does the OS title bar on macOS and Windows.
+
+`TKMVIEWER_THEME=light` or `dark` overrides the appearance setting, and
+`TKMVIEWER_COLOR_THEME=native`, `gruvbox`, `dracula`, `nord` or `monokai` the
+theme (screenshots, testing).
 
 ### Icons
 
