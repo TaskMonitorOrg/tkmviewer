@@ -7,6 +7,15 @@ shows its data live in htop/btop-style views, and records every connection as
 a session in a SQLite file that uses the same schema TkmReader writes, or in a
 PostgreSQL database with the tables TkmCollector writes.
 
+## Interface version
+
+TkmViewer uses [LibTaskMonitor](https://gitlab.com/taskmonitor/libtaskmonitor)
+**v1.1.4** as its interface. The `Envelope`, `Collector` and `Monitor` schemas
+in `proto/` are vendored unchanged from that release, and the About dialog and
+the session info compare a device's `libtkm_version` against it. LibTaskMonitor
+v1.1.4 dropped the protobuf Control module (`Control.proto`); TkmViewer never
+used it and no longer vendors or generates it.
+
 ## Features
 
 - **Live mode over TCP.** Speaks TaskMonitor's protobuf protocol directly
@@ -450,7 +459,7 @@ variables.
 
 | Module | Job |
 | --- | --- |
-| `proto` | prost types from the vendored LibTaskMonitor 1.1.3 `.proto` files |
+| `proto` | prost types from the vendored LibTaskMonitor 1.1.4 `.proto` files |
 | `wire` | frame codec (`varint32 N`, body, padding to `N + 8`) and `Any` packing |
 | `client` | TCP session state machine on its own thread |
 | `store` | recorder thread and reader for SQLite (TkmReader schema) and PostgreSQL (TkmCollector schema) |

@@ -17,7 +17,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use tkmviewer::hash::jnk_hsh;
 use tkmviewer::proto::{
-    Envelope, Recipient, collector,
+    Envelope, Recipient, SCHEMA_VERSION, collector,
     collector::request::Type as Req,
     monitor::{self, data::What, session_info::DataSource},
 };
@@ -521,7 +521,7 @@ fn serve(mut s: TcpStream, lanes: [u64; 3], keep_alive_us: u64) -> std::io::Resu
                         ],
                         core_count: sim.cores as u32,
                         keep_alive_interval: keep_alive_us,
-                        libtkm_version: "1.1.3".into(),
+                        libtkm_version: SCHEMA_VERSION.into(),
                     };
                     send(&mut s, &monitor_msg(monitor::message::Type::SetSession, pack(&info)))?;
                 }
