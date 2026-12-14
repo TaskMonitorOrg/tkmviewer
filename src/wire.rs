@@ -21,7 +21,7 @@
 use prost::Message;
 use prost_types::Any;
 
-use crate::proto::{Envelope, Recipient, collector, monitor};
+use crate::proto::{Envelope, Recipient, collector, logger, monitor};
 
 /// Bytes reserved for the frame header (`sizeof(uint64_t)` in C++).
 pub const HEADER_RESERVED: usize = 8;
@@ -104,6 +104,10 @@ type_names! {
     monitor::SysProcBuddyInfo => "tkm.msg.monitor.SysProcBuddyInfo",
     monitor::SysProcWireless => "tkm.msg.monitor.SysProcWireless",
     monitor::SysProcVmStat => "tkm.msg.monitor.SysProcVMStat",
+    monitor::LogPackage => "tkm.msg.monitor.LogPackage",
+    collector::Status => "tkm.msg.collector.Status",
+    logger::LogPackage => "tkm.msg.logger.LogPackage",
+    logger::LogEntry => "tkm.msg.logger.LogEntry",
 }
 
 /// Packs a message into an `Any`.
@@ -294,7 +298,7 @@ mod tests {
 
     #[test]
     fn frame_is_n_plus_8() {
-        let env = request(collector::request::Type::GetProcInfo);
+        let env = request(collector::request::Type::StartCollecting);
         let f = encode_frame(&env).unwrap();
         assert_eq!(f.len(), env.encoded_len() + 8);
         assert_eq!(f[0] as usize, env.encoded_len());

@@ -27,6 +27,7 @@ mod about;
 mod contexts;
 mod headerbar;
 mod io;
+mod logs;
 mod memory;
 mod overview;
 pub mod platform;
@@ -48,13 +49,13 @@ use egui::{Color32, RichText, Ui};
 use crate::client::{self, ClientConfig, ClientEvent, ClientHandle, DeviceTarget, LaneInfo};
 use crate::model::Model;
 use crate::proto::{SCHEMA_VERSION, monitor};
-use crate::sample::{Sample, TimeSource, now_secs};
+use crate::sample::{Sample, TimeSource, Times, now_secs};
 use crate::store::{DbTarget, PgConfig, Recorder, SessionRow};
 use themes::ColorTheme;
 use timeline::Saved;
 use widgets::{PlotWindow, View, color};
 
-/// Top-level views, in tab order (keys 1 to 5 select them).
+/// Top-level views, in tab order (keys 1 to 6 select them).
 ///
 /// A saved tab that no longer exists (Sessions, now a window) reads back
 /// as [`Tab::Overview`] (see [`de_tab`]).
@@ -70,11 +71,13 @@ pub enum Tab {
     Memory,
     /// Disks and wireless ([`io`]).
     Io,
+    /// Log entries the device forwards ([`logs`]).
+    Logs,
 }
 
 impl Tab {
     /// Every tab, in the order shown in the top bar.
-    const ALL: [Tab; 5] = [Tab::Overview, Tab::Processes, Tab::Contexts, Tab::Memory, Tab::Io];
+    const ALL: [Tab; 6] = [Tab::Overview, Tab::Processes, Tab::Contexts, Tab::Memory, Tab::Io, Tab::Logs];
 
     /// Text of the tab in the top bar.
     fn label(self) -> &'static str {
@@ -84,9 +87,10 @@ impl Tab {
             Tab::Contexts => "Contexts",
             Tab::Memory => "Memory",
             Tab::Io => "Disks & Net",
+            Tab::Logs => "Logs",
         }
     }
-    /// Keyboard shortcut that selects the tab (digits 1 to 5).
+    /// Keyboard shortcut that selects the tab (digits 1 to 6).
     ///
     /// # See also
     ///
@@ -98,6 +102,7 @@ impl Tab {
             Tab::Contexts => egui::Key::Num3,
             Tab::Memory => egui::Key::Num4,
             Tab::Io => egui::Key::Num5,
+            Tab::Logs => egui::Key::Num6,
         }
     }
 }
@@ -212,6 +217,8 @@ fn de_tab<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Tab, D::Error> {
         Memory,
         /// [`Tab::Io`].
         Io,
+        /// [`Tab::Logs`].
+        Logs,
         /// Any other name.
         #[serde(other)]
         Gone,
@@ -222,6 +229,7 @@ fn de_tab<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Tab, D::Error> {
         Saved::Contexts => Tab::Contexts,
         Saved::Memory => Tab::Memory,
         Saved::Io => Tab::Io,
+        Saved::Logs => Tab::Logs,
     })
 }
 
@@ -304,7 +312,7 @@ pub struct SessionView {
     pub core_count: u32,
     /// LibTaskMonitor version of the device (empty for saved sessions).
     pub libtkm_version: String,
-    /// Polling lanes from `SessionInfo` (empty for saved sessions).
+    /// Update lanes from `SessionInfo` (empty for saved sessions).
     pub lanes: Vec<LaneInfo>,
     /// Keep-alive interval in microseconds (0 for saved sessions).
     pub keep_alive_us: u64,
@@ -351,6 +359,8 @@ pub struct ViewState {
     pub contexts: contexts::State,
     /// Sessions window: cached session list.
     pub sessions: sessions::State,
+    /// Logs tab: filters, selection and scroll position.
+    pub logs: logs::State,
 }
 
 /// The eframe application.
@@ -426,6 +436,11 @@ struct Inspect {
 /// Live samples kept for picking at most this far back, in seconds (on top
 /// of the interval when that is shorter).
 const LIVE_KEEP_SECS: u64 = 3600;
+
+/// Live, a log entry at most this many seconds newer than the newest
+/// sample picks the newest values (logs arrive on the fast lane, ahead of
+/// slower sources).
+const LOG_PICK_SLACK_SECS: f64 = 5.0;
 
 /// Width of the saved-session picker at the right of the session strip.
 const PICKER_W: f32 = 260.0;
@@ -787,7 +802,11 @@ impl TkmApp {
     /// Picks time `x` (seconds on the current chart clock), clicked on a
     /// chart: tables and meters then show each source's last value at or
     /// before it, if there is one.
-    fn pick(&mut self, x: f64) {
+    ///
+    /// # Returns
+    ///
+    /// False when there is no sample by `x`; the values stay as they were.
+    fn pick(&mut self, x: f64) -> bool {
         let src = self.settings.time_source;
         let model = match &self.saved {
             Some(s) => timeline::snapshot_on(s.samples(), src, x),
@@ -795,9 +814,44 @@ impl TkmApp {
         };
         // Before the first sample there is nothing to show: keep the values.
         if model.samples == 0 {
-            return;
+            return false;
         }
         self.inspect = Some(Inspect { src, x, key: self.inspect_key(), model });
+        true
+    }
+
+    /// Picks the time of a log entry selected in the Logs tab, so every
+    /// chart, table and meter shows the data of that moment.
+    ///
+    /// A saved session moves its timeline cursor first when the entry is
+    /// outside the chart interval. Live, an entry slightly newer than the
+    /// newest sample picks the newest values; one older than the interval
+    /// cannot be picked (its samples are gone) and is only noted.
+    ///
+    /// # Arguments
+    ///
+    /// * `t` - The entry's times ([`crate::model::LogRow::times`]).
+    fn pick_log(&mut self, t: Times) {
+        let src = self.settings.time_source;
+        let interval = self.settings.window_secs;
+        if let Some(s) = &mut self.saved {
+            let inside = t.system >= s.cursor && (interval == 0 || t.system <= s.cursor.saturating_add(interval));
+            if !inside {
+                s.set_cursor(if interval == 0 { s.start } else { t.system.saturating_sub(interval / 2) });
+            }
+        }
+        let win = self.window();
+        let mut x = t.get(src) as f64;
+        if self.saved.is_none() && x > win.to && x <= win.to + LOG_PICK_SLACK_SECS {
+            x = win.to;
+        }
+        if x < win.from || x > win.to {
+            self.note(format!("log entry at {} is outside the chart interval", widgets::fmt_axis_time(src, x)), false);
+            return;
+        }
+        if !self.pick(x) {
+            self.note(format!("no data at {} yet", widgets::fmt_axis_time(src, x)), false);
+        }
     }
 
     /// Drops the pick when it no longer fits: another clock, interval,
@@ -1415,7 +1469,7 @@ impl TkmApp {
     }
 
     /// Keyboard shortcuts: Cmd/Ctrl+, opens the settings, Cmd/Ctrl+O the
-    /// sessions; 1 to 5 pick a tab
+    /// sessions; 1 to 6 pick a tab
     /// ([`Tab::key`]) unless a text field has focus.
     fn shortcuts(&mut self, ctx: &egui::Context) {
         if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Comma)) {
@@ -1446,7 +1500,7 @@ impl TkmApp {
 /// # Arguments
 ///
 /// * `info` - the device's `SessionInfo` reply.
-/// * `lanes` - polling lanes derived from it ([`client::lanes_of`]).
+/// * `lanes` - update lanes derived from it ([`client::lanes_of`]).
 /// * `target` - device connected to.
 /// * `started` - host start time, seconds since the Unix epoch.
 fn session_view(info: &monitor::SessionInfo, lanes: Vec<LaneInfo>, target: &DeviceTarget, started: u64) -> SessionView {
@@ -1534,6 +1588,7 @@ impl eframe::App for TkmApp {
         self.check_pick(&win);
         win.mark = self.inspect.as_ref().map(|i| i.x);
         let tab = self.settings.tab;
+        let mut log_pick = None;
         egui::CentralPanel::default().frame(clear(egui::Frame::central_panel(&style))).show(ui, |ui| {
             let v = match &self.saved {
                 Some(s) => View { now: &s.now, hist: &s.hist, win },
@@ -1549,10 +1604,20 @@ impl eframe::App for TkmApp {
                 Tab::Contexts => contexts::show(ui, &v, &mut self.vs.contexts),
                 Tab::Memory => memory::show(ui, &v),
                 Tab::Io => io::show(ui, &v),
+                Tab::Logs => {
+                    let logs = match &self.saved {
+                        Some(s) => &s.logs,
+                        None => &self.live.logs,
+                    };
+                    log_pick = logs::show(ui, &v, logs, &mut self.vs.logs);
+                }
             }
         });
         if let Some(x) = widgets::take_plot_click(&ctx) {
             self.pick(x);
+        }
+        if let Some(t) = log_pick {
+            self.pick_log(t);
         }
 
         self.connect_window(&ctx);

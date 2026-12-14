@@ -94,6 +94,24 @@ pub fn open_rw(cfg: &PgConfig) -> Result<Client> {
     Ok(c)
 }
 
+/// Drops every TkmReader table and creates them again, empty, in one
+/// transaction.
+///
+/// # Arguments
+/// * `cfg` - Server.
+/// * `drop` - `DROP TABLE` statements for every table, children first.
+///
+/// # Errors
+/// Connection or server errors; nothing is changed then.
+pub fn reinit(cfg: &PgConfig, drop: &str) -> Result<()> {
+    let mut c = connect(cfg)?;
+    let mut tx = c.transaction()?;
+    tx.batch_execute(drop)?;
+    tx.batch_execute(&create_tables())?;
+    tx.commit()?;
+    Ok(())
+}
+
 /// Converts a value to the PostgreSQL type `ty` for binding.
 ///
 /// Integers are clamped to the range of narrower integer types.
@@ -285,7 +303,8 @@ pub fn list_sessions(cfg: &PgConfig) -> Result<Vec<SessionRow>> {
 /// # Errors
 /// Connection or server errors; nothing is deleted then.
 pub fn delete_session(cfg: &PgConfig, id: i64) -> Result<()> {
-    let mut c = connect(cfg)?;
+    // Creates tables a database from an older reader lacks (tkmLogs).
+    let mut c = open_rw(cfg)?;
     let mut tx = c.transaction()?;
     for t in Table::ALL {
         exec(&mut tx, &format!("DELETE FROM {} WHERE SessionId = $1", t.name()), &[Value::Integer(id)])?;
@@ -362,7 +381,8 @@ mod tests {
         assert!(sql.contains("CoreCount BIGINT NOT NULL, StartTimestamp BIGINT NOT NULL, EndTimestamp BIGINT NOT NULL, Device INTEGER NOT NULL,"));
         assert!(sql.contains("ReceiveTime BIGINT NOT NULL, Major INTEGER NOT NULL, Minor INTEGER NOT NULL, Name TEXT NOT NULL, ReadsCompleted BIGINT NOT NULL"));
         assert!(sql.contains("CPUSomeAvg10 REAL NOT NULL"));
-        assert_eq!(sql.matches("SERIAL PRIMARY KEY").count(), 13);
-        assert_eq!(sql.matches("SessionId INTEGER NOT NULL").count(), 11);
+        assert!(sql.contains("CREATE TABLE IF NOT EXISTS tkmLogs (Id SERIAL PRIMARY KEY, SystemTime BIGINT NOT NULL, MonotonicTime BIGINT NOT NULL, ReceiveTime BIGINT NOT NULL, AppName TEXT NOT NULL, PID BIGINT NOT NULL, ContextId TEXT NOT NULL, Priority BIGINT NOT NULL, Message TEXT NOT NULL, SessionId INTEGER NOT NULL,"));
+        assert_eq!(sql.matches("SERIAL PRIMARY KEY").count(), 14);
+        assert_eq!(sql.matches("SessionId INTEGER NOT NULL").count(), 12);
     }
 }

@@ -5,7 +5,7 @@
 //! Layers, from the wire up:
 //! - [`proto`]: types generated from the LibTaskMonitor .proto files
 //! - [`wire`]: envelope framing and `Any` packing
-//! - [`client`]: TCP session state machine (descriptor, CreateSession, lane timers)
+//! - [`client`]: TCP session state machine (descriptor, CreateSession, StartCollecting, streamed data)
 //! - [`store`]: SQLite recorder and reader using the TkmReader schema
 //! - [`model`]: in-memory time series and snapshots the UI draws from
 //! - [`ui`]: the egui application

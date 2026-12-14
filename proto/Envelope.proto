@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Vendored from LibTaskMonitor 1.1.4 (https://gitlab.com/taskmonitor/libtaskmonitor).
+// Vendored from LibTaskMonitor 1.2.0 (https://gitlab.com/taskmonitor/libtaskmonitor).
 
 syntax = "proto3";
 
@@ -12,7 +12,7 @@ message Envelope {
         Any = 0;
         Monitor = 1;
         Collector = 2;
-        Control = 3;
+        Logger = 3;
     }
     Recipient origin = 1;
     Recipient target = 2;

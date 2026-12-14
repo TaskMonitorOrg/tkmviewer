@@ -2,11 +2,13 @@
 
 //! TCP live-session client.
 //!
-//! Runs on its own thread and drives the TaskMonitor request/response flow:
-//! connect, send the Descriptor, request a session, then poll each data source
-//! on the lane timers the device announced in `SessionInfo`. Intervals,
-//! sources and keep-alive all come from the device (taskmonitor.conf); nothing
-//! is hard-coded here except connection timeouts and the reconnect delay.
+//! Runs on its own thread and drives the TaskMonitor session flow: connect,
+//! send the Descriptor, request a session, ask the device to start
+//! collecting, then read the data it streams. Since LibTaskMonitor v1.2.0
+//! the device pushes every data source on its own lane timers
+//! (taskmonitor.conf) to the collectors that started collecting; there are no
+//! more `Get*` requests to poll with. Nothing is hard-coded here except
+//! connection timeouts and the reconnect delay.
 //!
 //! # Protocol
 //! 1. The client connects and sends a `collector::Message` of type
@@ -14,10 +16,12 @@
 //! 2. It sends `Request(CreateSession)`; the device answers with a
 //!    `monitor::Message` of type `SetSession` carrying a `SessionInfo`
 //!    (lane intervals and sources, keep-alive interval, core count, ...).
-//! 3. The client sends `GetStartupData` once, then one `Get*` request per
-//!    data source on each lane's timer, plus `KeepAlive` when idle.
-//! 4. The device answers every request with `Data` messages, which become
-//!    [`ClientEvent::Sample`]s.
+//! 3. The client sends `GetStartupData` once (data recorded at boot, when
+//!    the device has it) and `StartCollecting`.
+//! 4. The device then sends `Data` messages for each lane, including the
+//!    `LogPackage`s of its system logger, which become
+//!    [`ClientEvent::Sample`]s. The client only sends `KeepAlive` when idle,
+//!    and `StopCollecting` when it is stopped.
 //!
 //! # See also
 //! - TaskMonitor: <https://gitlab.com/taskmonitor/taskmonitor>
@@ -49,7 +53,7 @@ const IO_TIMEOUT: Duration = Duration::from_secs(3);
 const SESSION_REPLY_TIMEOUT: Duration = Duration::from_secs(3);
 /// Pause before reconnecting after a lost connection.
 const RECONNECT_DELAY: Duration = Duration::from_secs(3);
-/// Socket read timeout; also how often lane timers and commands are checked.
+/// Socket read timeout; also how often keep-alive and commands are checked.
 const POLL_TICK: Duration = Duration::from_millis(50);
 /// Extra silence tolerated beyond the longest lane interval before resetting.
 const SILENCE_MARGIN: Duration = Duration::from_secs(5);
@@ -87,17 +91,17 @@ pub struct ClientConfig {
     pub descriptor_id: String,
 }
 
-/// One polling lane as announced by the device.
-#[derive(Debug, Clone)]
+/// One update lane as announced by the device.
 ///
 /// TaskMonitor groups its data sources in three lanes (fast, pace, slow),
-/// each polled at its own interval from `taskmonitor.conf`.
+/// each sent at its own interval from `taskmonitor.conf`.
+#[derive(Debug, Clone)]
 pub struct LaneInfo {
     /// `"fast"`, `"pace"` or `"slow"`.
     pub name: &'static str,
-    /// Polling interval; zero means the lane is off.
+    /// Update interval; zero means the lane is off.
     pub interval: Duration,
-    /// Data sources requested on each tick.
+    /// Data sources the device sends on each update.
     pub sources: Vec<DataSource>,
 }
 
@@ -304,39 +308,6 @@ fn open(target: &DeviceTarget) -> Result<(TcpStream, SocketAddr), String> {
     Err(last_err)
 }
 
-/// A lane being polled on this connection.
-struct Lane {
-    /// Polling interval.
-    interval: Duration,
-    /// Requests sent on each tick.
-    requests: Vec<Req>,
-    /// When the next tick is due.
-    next: Instant,
-}
-
-/// The request that polls a data source.
-///
-/// # Arguments
-/// * `src` - Data source from `SessionInfo`.
-///
-/// # Returns
-/// The matching `Get*` request type.
-pub fn request_for(src: DataSource) -> Req {
-    match src {
-        DataSource::ProcInfo => Req::GetProcInfo,
-        DataSource::ProcAcct => Req::GetProcAcct,
-        DataSource::ProcEvent => Req::GetProcEventStats,
-        DataSource::ContextInfo => Req::GetContextInfo,
-        DataSource::SysProcStat => Req::GetSysProcStat,
-        DataSource::SysProcMemInfo => Req::GetSysProcMemInfo,
-        DataSource::SysProcPressure => Req::GetSysProcPressure,
-        DataSource::SysProcDiskStats => Req::GetSysProcDiskStats,
-        DataSource::SysProcBuddyInfo => Req::GetSysProcBuddyInfo,
-        DataSource::SysProcWireless => Req::GetSysProcWireless,
-        DataSource::SysProcVmStat => Req::GetSysProcVmStat,
-    }
-}
-
 /// Decodes the three lanes of a `SessionInfo`.
 ///
 /// # Arguments
@@ -370,10 +341,12 @@ pub fn lanes_of(info: &monitor::SessionInfo) -> Vec<LaneInfo> {
 
 /// Runs one connection from TCP connect until it ends.
 ///
-/// Sends the Descriptor and `CreateSession`, waits for `SetSession`, then
-/// loops: read and decode frames, forward samples, poll due lanes, send
-/// keep-alives, and give up after a silence longer than the longest lane
-/// interval plus [`SILENCE_MARGIN`].
+/// Sends the Descriptor and `CreateSession`, waits for `SetSession`, sends
+/// `GetStartupData` and `StartCollecting`, then loops: read and decode the
+/// frames the device streams, forward samples, send keep-alives, and give up
+/// after a silence longer than the longest lane interval plus
+/// [`SILENCE_MARGIN`]. When stopped, `StopCollecting` is sent before the
+/// socket closes.
 ///
 /// # Arguments
 /// * `cfg` - Device settings.
@@ -414,13 +387,18 @@ fn connection<F: Fn(ClientEvent)>(cfg: &ClientConfig, rx: &Receiver<Command>, si
     let mut last_rx = Instant::now();
     let mut decoder = FrameDecoder::new();
     let mut buf = vec![0u8; 64 * 1024];
-    let mut lanes: Vec<Lane> = Vec::new();
     let mut session: Option<monitor::SessionInfo> = None;
     let mut silence_limit = SESSION_REPLY_TIMEOUT;
 
     loop {
         match rx.try_recv() {
-            Ok(Command::Stop) | Err(TryRecvError::Disconnected) => return Exit::Stopped,
+            Ok(Command::Stop) | Err(TryRecvError::Disconnected) => {
+                if session.is_some() {
+                    // Best effort: the device also stops when the socket closes.
+                    let _ = conn.request(Req::StopCollecting);
+                }
+                return Exit::Stopped;
+            }
             Err(TryRecvError::Empty) => {}
         }
 
@@ -464,17 +442,12 @@ fn connection<F: Fn(ClientEvent)>(cfg: &ClientConfig, rx: &Receiver<Command>, si
                         continue;
                     }
                     let lane_info = lanes_of(&info);
-                    let now = Instant::now();
-                    lanes = lane_info
+                    let longest = lane_info
                         .iter()
-                        .filter(|l| !l.interval.is_zero() && !l.sources.is_empty())
-                        .map(|l| Lane {
-                            interval: l.interval,
-                            requests: l.sources.iter().map(|s| request_for(*s)).collect(),
-                            next: now, // poll everything right away
-                        })
-                        .collect();
-                    let longest = lanes.iter().map(|l| l.interval).max().unwrap_or_default();
+                        .filter(|l| !l.sources.is_empty())
+                        .map(|l| l.interval)
+                        .max()
+                        .unwrap_or_default();
                     silence_limit = longest + SILENCE_MARGIN;
                     sink(ClientEvent::SessionStarted {
                         info: info.clone(),
@@ -483,8 +456,11 @@ fn connection<F: Fn(ClientEvent)>(cfg: &ClientConfig, rx: &Receiver<Command>, si
                         started: now_secs(),
                     });
                     session = Some(info);
-                    if let Err(e) = conn.request(Req::GetStartupData) {
-                        return Exit::Lost(e);
+                    // From here on the device streams the data; nothing is polled.
+                    for r in [Req::GetStartupData, Req::StartCollecting] {
+                        if let Err(e) = conn.request(r) {
+                            return Exit::Lost(e);
+                        }
                     }
                 }
                 Ok(monitor::message::Type::Data) => {
@@ -518,19 +494,6 @@ fn connection<F: Fn(ClientEvent)>(cfg: &ClientConfig, rx: &Receiver<Command>, si
                 }
             }
             Some(info) => {
-                for lane in &mut lanes {
-                    if now >= lane.next {
-                        for r in lane.requests.clone() {
-                            if let Err(e) = conn.request(r) {
-                                return Exit::Lost(e);
-                            }
-                        }
-                        lane.next += lane.interval;
-                        if lane.next <= now {
-                            lane.next = now + lane.interval;
-                        }
-                    }
-                }
                 let keep_alive = Duration::from_micros(info.keep_alive_interval);
                 if !keep_alive.is_zero() && now.duration_since(conn.last_tx) >= keep_alive / 2
                     && let Err(e) = conn.request(Req::KeepAlive) {
@@ -552,10 +515,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn every_source_maps_to_a_request() {
-        for s in 0..=10 {
-            let src = DataSource::try_from(s).unwrap();
-            assert_ne!(request_for(src), Req::Uninitialized);
-        }
+    fn lanes_keep_known_sources() {
+        let info = monitor::SessionInfo {
+            fast_lane_interval: 1_000_000,
+            fast_lane_sources: vec![DataSource::SysProcStat as i32, DataSource::LogPackage as i32, 99],
+            slow_lane_interval: 5_000_000,
+            ..Default::default()
+        };
+        let lanes = lanes_of(&info);
+        assert_eq!(lanes.len(), 3);
+        assert_eq!(lanes[0].interval, Duration::from_secs(1));
+        assert_eq!(lanes[0].sources, vec![DataSource::SysProcStat, DataSource::LogPackage]);
+        assert!(lanes[1].interval.is_zero() && lanes[2].sources.is_empty());
     }
 }

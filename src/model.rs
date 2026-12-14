@@ -16,13 +16,15 @@
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
 
-use crate::proto::monitor;
+use crate::proto::{logger, monitor};
 use crate::sample::{Payload, Sample, TimeSource, Times};
 
 /// Points kept per system-wide series (2 h at 1 s sampling).
 pub const SERIES_CAP: usize = 7200;
 /// Points kept per process or context series.
 pub const ENTITY_CAP: usize = 900;
+/// Log entries kept for the log view (the newest ones).
+pub const LOG_CAP: usize = 10_000;
 /// Plot points drawn per line; longer windows are thinned.
 pub const MAX_PLOT_POINTS: usize = 3000;
 
@@ -357,6 +359,115 @@ pub struct Model {
     pub vm_pgout: Series,
     /// Newest /proc/buddyinfo rows (node, zone, free blocks per order).
     pub buddy: Vec<monitor::BuddyInfo>,
+
+    // Logs
+    /// Log entries and the context names to show them with.
+    pub logs: Logs,
+}
+
+/// One received log entry with its clocks.
+#[derive(Debug, Clone, Default)]
+pub struct LogRow {
+    /// Position among every entry received in the session (0 = first); it
+    /// stays the same while older rows are dropped, so it identifies a row.
+    pub seq: u64,
+    /// The entry's own device times (`system_time_sec`,
+    /// `monotonic_time_sec`) and the receive time of its package.
+    pub times: Times,
+    /// The entry as the device sent it.
+    pub entry: logger::LogEntry,
+}
+
+/// Log severity, from `LogEntry.prio` (`logger::log_entry::Priority`).
+///
+/// # Returns
+/// The priority; an unknown value reads as `Verbose`.
+pub fn log_priority(prio: i32) -> logger::log_entry::Priority {
+    logger::log_entry::Priority::try_from(prio).unwrap_or(logger::log_entry::Priority::Verbose)
+}
+
+/// The log entries of a session and the context names to show them with.
+///
+/// Rows are kept in the order they arrive (oldest first), at most `cap` of
+/// them. Context names come from every ProcInfo and ContextInfo sample
+/// (`ctx_id` to `ctx_name`), so a log entry's `cid` can be shown by name;
+/// they are remembered after the context is gone.
+#[derive(Debug, Clone, Default)]
+pub struct Logs {
+    /// The newest rows, oldest first.
+    pub rows: VecDeque<LogRow>,
+    /// Entries received in total, including those no longer kept.
+    pub total: u64,
+    /// Context names by context id.
+    pub ctx_names: HashMap<u64, String>,
+    /// Context name of each process in the newest process list.
+    pub pid_ctx: HashMap<u32, String>,
+    /// Rows kept; 0 means [`LOG_CAP`].
+    cap: usize,
+}
+
+impl Logs {
+    /// A log keeping at most `cap` rows (`usize::MAX`: all of them).
+    pub fn with_cap(cap: usize) -> Self {
+        Self { cap, ..Default::default() }
+    }
+
+    /// Takes the log entries and context names a sample carries.
+    ///
+    /// A `LogPackage` adds one row per entry, timed by the entry's own
+    /// device clocks and the sample's receive time. ProcInfo and ContextInfo
+    /// teach context names. Other samples are ignored.
+    pub fn ingest(&mut self, s: &Sample) {
+        match &s.payload {
+            Payload::LogPackage(l) => {
+                let cap = if self.cap == 0 { LOG_CAP } else { self.cap };
+                for e in &l.entry {
+                    let times = Times { system: e.system_time_sec, monotonic: e.monotonic_time_sec, receive: s.times.receive };
+                    self.rows.push_back(LogRow { seq: self.total, times, entry: e.clone() });
+                    self.total += 1;
+                }
+                let excess = self.rows.len().saturating_sub(cap);
+                self.rows.drain(..excess);
+            }
+            Payload::ProcInfo(p) => {
+                self.pid_ctx.clear();
+                for e in &p.entry {
+                    self.remember_context(e.ctx_id, &e.ctx_name);
+                    if !e.ctx_name.is_empty() {
+                        self.pid_ctx.insert(e.pid, e.ctx_name.clone());
+                    }
+                }
+            }
+            Payload::ContextInfo(c) => {
+                for e in &c.entry {
+                    self.remember_context(e.ctx_id, &e.ctx_name);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Records the name of a context id, if the name is known.
+    fn remember_context(&mut self, id: u64, name: &str) {
+        if !name.is_empty() && self.ctx_names.get(&id).is_none_or(|n| n != name) {
+            self.ctx_names.insert(id, name.to_string());
+        }
+    }
+
+    /// Name of the context a log entry came from.
+    ///
+    /// Looks up `ctx_id` among the contexts seen in ProcInfo and ContextInfo;
+    /// when that id is unknown (or 0, which the device sends when it could
+    /// not tell), the context of process `pid` in the newest process list.
+    ///
+    /// # Returns
+    /// The name, or `None` when neither is known.
+    pub fn context_name(&self, ctx_id: u64, pid: u32) -> Option<&str> {
+        if let Some(n) = self.ctx_names.get(&ctx_id).filter(|_| ctx_id != 0) {
+            return Some(n);
+        }
+        self.pid_ctx.get(&pid).map(String::as_str)
+    }
 }
 
 /// KiB (as /proc reports memory) to MiB.
@@ -441,6 +552,7 @@ impl Model {
         if self.last_times.is_none_or(|l| t.monotonic >= l.monotonic) {
             self.last_times = Some(t);
         }
+        self.logs.ingest(s);
         match &s.payload {
             Payload::SysProcStat(st) => {
                 if let Some(c) = &st.cpu {
@@ -575,6 +687,8 @@ impl Model {
             Payload::SysProcBuddyInfo(b) => {
                 self.buddy = b.node.clone();
             }
+            // Kept by `self.logs`.
+            Payload::LogPackage(_) => {}
         }
     }
 
@@ -639,5 +753,48 @@ mod tests {
         let pids: Vec<u32> = m.procs.iter().map(|p| p.pid).collect();
         assert_eq!(pids, [1, 3, 7], "new processes appear, exited ones go");
         assert!(!m.proc_hist.contains_key(&2));
+    }
+
+    #[test]
+    fn logs_keep_the_newest_entries() {
+        let pkg = |n: usize| logger::LogPackage {
+            entry: (0..n).map(|k| logger::LogEntry { message: k.to_string(), ..Default::default() }).collect(),
+        };
+        let mut m = Model::new();
+        m.ingest(&Sample { times: t(1), payload: Payload::LogPackage(pkg(LOG_CAP)) });
+        m.ingest(&Sample { times: t(2), payload: Payload::LogPackage(pkg(3)) });
+        assert_eq!(m.logs.rows.len(), LOG_CAP);
+        assert_eq!(m.logs.total, LOG_CAP as u64 + 3);
+        let last = m.logs.rows.back().unwrap();
+        assert_eq!((last.entry.message.as_str(), last.seq), ("2", LOG_CAP as u64 + 2));
+        assert_eq!(m.logs.rows.front().unwrap().entry.message, "3");
+    }
+
+    #[test]
+    fn log_rows_keep_the_entry_times() {
+        let mut m = Model::new();
+        let e = logger::LogEntry { system_time_sec: 1_700_000_005, monotonic_time_sec: 5, message: "a".into(), ..Default::default() };
+        m.ingest(&Sample { times: t(7), payload: Payload::LogPackage(logger::LogPackage { entry: vec![e.clone(), e] }) });
+        let r: Vec<_> = m.logs.rows.iter().map(|r| (r.seq, r.times)).collect();
+        let times = Times { system: 1_700_000_005, monotonic: 5, receive: 1_700_000_007 };
+        assert_eq!(r, [(0, times), (1, times)], "device times of the entry, receive time of the package");
+    }
+
+    #[test]
+    fn log_contexts_get_names() {
+        let mut m = Model::new();
+        let procs = monitor::ProcInfo {
+            entry: vec![
+                monitor::ProcInfoEntry { pid: 5, ctx_id: 42, ctx_name: "app".into(), ..Default::default() },
+                monitor::ProcInfoEntry { pid: 6, ctx_id: 7, ctx_name: "db".into(), ..Default::default() },
+            ],
+        };
+        m.ingest(&Sample { times: t(1), payload: Payload::ProcInfo(procs) });
+        assert_eq!(m.logs.context_name(42, 99), Some("app"), "by context id");
+        assert_eq!(m.logs.context_name(0, 6), Some("db"), "unknown id: by pid");
+        assert_eq!(m.logs.context_name(1, 99), None);
+        // Names stay known after the process exits.
+        m.ingest(&Sample { times: t(2), payload: Payload::ProcInfo(monitor::ProcInfo::default()) });
+        assert_eq!(m.logs.context_name(42, 5), Some("app"));
     }
 }

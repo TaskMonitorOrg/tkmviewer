@@ -1,0 +1,53 @@
+// SPDX-License-Identifier: MIT
+// Vendored from LibTaskMonitor 1.2.0 (https://gitlab.com/taskmonitor/libtaskmonitor).
+
+syntax = "proto3";
+
+import "google/protobuf/any.proto";
+
+package tkm.msg.logger;
+
+message Status {
+    enum What {
+        OK = 0;
+        Error = 1;
+        Busy = 2;
+    }
+    What what = 1;
+    string request_id = 2;
+    string reason = 3;
+}
+
+message LogEntry {
+    enum Priority {
+        fatal = 0;
+        error = 1;
+        warn = 2;
+        notice = 3;
+        info = 4;
+        debug = 5;
+        verbose = 6;
+    }
+    string app_name = 1;
+    uint32 pid = 2;
+    uint64 cid = 3;
+    Priority prio = 4;
+    string message = 5;
+
+    uint64 system_time_sec = 6;
+    uint64 monotonic_time_sec = 7;
+}
+
+message LogPackage {
+    repeated LogEntry entry = 1;
+}
+
+message Message {
+    enum Type {
+        Uninitialized = 0;
+        Status = 1;
+        LogPackage = 2;
+    }
+    Type type = 1;
+    google.protobuf.Any payload = 2;
+}

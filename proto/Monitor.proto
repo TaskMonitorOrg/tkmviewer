@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: MIT
-// Vendored from LibTaskMonitor 1.1.4 (https://gitlab.com/taskmonitor/libtaskmonitor).
+// Vendored from LibTaskMonitor 1.2.0 (https://gitlab.com/taskmonitor/libtaskmonitor).
 
 syntax = "proto3";
 
 import "google/protobuf/any.proto";
+import "Logger.proto";
 
 package tkm.msg.monitor;
 
@@ -20,6 +21,7 @@ message SessionInfo {
         SysProcBuddyInfo = 8;
         SysProcWireless = 9;
         SysProcVMStat = 10;
+        LogPackage = 11;
     }
     string hash = 1;
     string name = 2;
@@ -284,6 +286,10 @@ message SysProcDiskStats {
     repeated DiskStatEntry disk = 1;
 }
 
+message LogPackage {
+    tkm.msg.logger.LogPackage pkg = 1;
+}
+
 message Data {
     enum What {
         ProcAcct = 0;
@@ -297,6 +303,7 @@ message Data {
         SysProcBuddyInfo = 8;
         SysProcWireless = 9;
         SysProcVMStat = 10;
+        LogPackage = 11;
     }
     What what = 1;
     uint64 system_time_sec = 2;

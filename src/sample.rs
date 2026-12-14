@@ -7,6 +7,7 @@
 //! [`Payload`] variant so the rest of the app ([`crate::model`],
 //! [`crate::store`]) works with typed messages.
 
+use crate::proto::logger;
 use crate::proto::monitor::{self, data::What};
 use crate::wire::{WireError, unpack};
 
@@ -106,6 +107,9 @@ pub enum Payload {
     SysProcWireless(monitor::SysProcWireless),
     /// /proc/vmstat counters.
     SysProcVmStat(monitor::SysProcVmStat),
+    /// Log entries the device collected since its previous package
+    /// (`monitor::LogPackage` unwrapped to the `logger::LogPackage` it carries).
+    LogPackage(logger::LogPackage),
 }
 
 /// One decoded sample: payload plus the clocks it was taken at.
@@ -151,6 +155,7 @@ impl Sample {
             What::SysProcBuddyInfo => Payload::SysProcBuddyInfo(unpack(any)?),
             What::SysProcWireless => Payload::SysProcWireless(unpack(any)?),
             What::SysProcVmStat => Payload::SysProcVmStat(unpack(any)?),
+            What::LogPackage => Payload::LogPackage(unpack::<monitor::LogPackage>(any)?.pkg.unwrap_or_default()),
         };
         Ok(Some(Sample {
             times: Times {

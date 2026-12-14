@@ -3,7 +3,7 @@
 //! Build script.
 //!
 //! Generates Rust types from the TaskMonitor protobuf schemas vendored from
-//! LibTaskMonitor v1.1.4 (`proto/*.proto`) with prost-build; they land in
+//! LibTaskMonitor v1.2.0 (`proto/*.proto`) with prost-build; they land in
 //! `$OUT_DIR` and are included by `src/proto.rs`. `protoc` comes from
 //! `$PROTOC` when set, else from the protoc-bin-vendored crate, so no
 //! separate install is needed (also inside the offline Flatpak build). On
@@ -25,6 +25,7 @@ fn main() {
         "proto/Envelope.proto",
         "proto/Collector.proto",
         "proto/Monitor.proto",
+        "proto/Logger.proto",
     ];
     for p in &protos {
         println!("cargo:rerun-if-changed={p}");

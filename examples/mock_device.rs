@@ -8,8 +8,10 @@
 //!
 //! Speaks the same TCP protocol as TaskMonitor's TCPServer/TCPCollector:
 //! reads the Descriptor, answers CreateSession with a SessionInfo carrying the
-//! lane intervals given on the command line, then answers every Get* request
-//! with synthetic Data. Drops a client that stays silent past the keep-alive.
+//! lane intervals given on the command line and, once the client sends
+//! StartCollecting, streams synthetic Data for each lane on its timer
+//! (LibTaskMonitor v1.2.0), log packages included. Drops a client that stays
+//! silent past the keep-alive.
 
 use std::io::{ErrorKind, Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -17,8 +19,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use tkmviewer::hash::jnk_hsh;
 use tkmviewer::proto::{
-    Envelope, Recipient, SCHEMA_VERSION, collector,
+    Envelope, Recipient, collector,
     collector::request::Type as Req,
+    logger::{self, log_entry::Priority},
     monitor::{self, data::What, session_info::DataSource},
 };
 use tkmviewer::wire::{FrameDecoder, encode_frame, pack, to_collector, unpack};
@@ -101,6 +104,17 @@ struct Sim {
 
 /// Simulated contexts: (name, context id).
 const CONTEXTS: [(&str, u64); 3] = [("root", 0x1a2b3c4d5e6f7081), ("container-app", 0x9abcdef012345678), ("container-db", 0x0fedcba987654321)];
+/// Log message templates; `{n}` becomes a random number.
+const LOG_MESSAGES: [&str; 8] = [
+    "request {n} served",
+    "connection from 10.0.0.{n} accepted",
+    "cache miss for key {n}",
+    "retrying operation {n}",
+    "disk usage at {n} blocks",
+    "worker {n} restarted",
+    "timeout waiting for peer {n}",
+    "configuration reloaded",
+];
 /// Process names; later copies get a `-N` suffix.
 const NAMES: [&str; 14] = [
     "systemd", "journald", "dbus-daemon", "NetworkManager", "sshd", "taskmonitor", "app-server", "worker", "postgres", "redis",
@@ -192,15 +206,49 @@ impl Sim {
         self.mem_avail = (self.mem_avail + (self.rng.f() - 0.5) * 40_000.0).clamp(300_000.0, 1_800_000.0);
     }
 
-    /// Synthetic answer to one `Get*` request.
+    /// Synthetic data for one source on a lane update.
     ///
     /// # Returns
     ///
     /// Zero or more `(What, packed payload)` pairs, each sent as one
-    /// `monitor::Data` message. Requests the mock does not model return none.
-    fn payload(&mut self, req: Req) -> Vec<(What, prost_types::Any)> {
-        match req {
-            Req::GetSysProcStat => {
+    /// `monitor::Data` message. A log package is only sent when there are
+    /// entries, as TaskMonitor does.
+    fn payload(&mut self, src: DataSource) -> Vec<(What, prost_types::Any)> {
+        match src {
+            DataSource::LogPackage => {
+                let n = self.rng.range(0, 4) as usize;
+                if n == 0 {
+                    return Vec::new();
+                }
+                let (sys, mono) = (now(), self.mono());
+                let entry = (0..n)
+                    .map(|_| {
+                        let p = &self.procs[self.rng.next() as usize % self.procs.len()];
+                        let (pid, comm, ctx) = (p.pid, p.comm.clone(), CONTEXTS[p.ctx].1);
+                        let prio = match self.rng.range(0, 99) {
+                            0 => Priority::Fatal,
+                            1..=4 => Priority::Error,
+                            5..=14 => Priority::Warn,
+                            15..=29 => Priority::Notice,
+                            30..=74 => Priority::Info,
+                            75..=94 => Priority::Debug,
+                            _ => Priority::Verbose,
+                        };
+                        let message = LOG_MESSAGES[self.rng.next() as usize % LOG_MESSAGES.len()].replace("{n}", &self.rng.range(1, 9999).to_string());
+                        logger::LogEntry {
+                            app_name: comm,
+                            pid,
+                            cid: ctx,
+                            prio: prio as i32,
+                            message,
+                            system_time_sec: sys,
+                            monotonic_time_sec: mono,
+                        }
+                    })
+                    .collect();
+                vec![(What::LogPackage, pack(&monitor::LogPackage { pkg: Some(logger::LogPackage { entry }) }))]
+            }
+            DataSource::SysProcStat => {
                 let mut core = Vec::new();
                 let mut tot = (0u32, 0u32, 0u32);
                 for c in 0..self.cores {
@@ -220,7 +268,7 @@ impl Sim {
                 };
                 vec![(What::SysProcStat, pack(&monitor::SysProcStat { cpu: Some(cpu), core }))]
             }
-            Req::GetSysProcMemInfo => {
+            DataSource::SysProcMemInfo => {
                 let total = 2_048_000u64;
                 let avail = self.mem_avail as u64;
                 vec![(
@@ -247,7 +295,7 @@ impl Sim {
                     }),
                 )]
             }
-            Req::GetSysProcPressure => {
+            DataSource::SysProcPressure => {
                 let psi = |k: usize, scale: f64, r: &mut Rng| {
                     Some(monitor::PsiData {
                         avg10: (r.f() * scale) as f32,
@@ -267,7 +315,7 @@ impl Sim {
                 };
                 vec![(What::SysProcPressure, pack(&p))]
             }
-            Req::GetProcInfo => {
+            DataSource::ProcInfo => {
                 let entry = self
                     .procs
                     .iter()
@@ -286,7 +334,7 @@ impl Sim {
                     .collect();
                 vec![(What::ProcInfo, pack(&monitor::ProcInfo { entry }))]
             }
-            Req::GetContextInfo => {
+            DataSource::ContextInfo => {
                 let entry = CONTEXTS
                     .iter()
                     .enumerate()
@@ -306,7 +354,7 @@ impl Sim {
                     .collect();
                 vec![(What::ContextInfo, pack(&monitor::ContextInfo { entry }))]
             }
-            Req::GetProcEventStats => vec![(
+            DataSource::ProcEvent => vec![(
                 What::ProcEvent,
                 pack(&monitor::ProcEvent {
                     fork_count: self.rng.range(0, 30) as u32,
@@ -316,7 +364,7 @@ impl Sim {
                     gid_count: self.rng.range(0, 1) as u32,
                 }),
             )],
-            Req::GetSysProcDiskStats => {
+            DataSource::SysProcDiskStats => {
                 let disk = [("mmcblk0", 179, 0), ("sda", 8, 0)]
                     .iter()
                     .zip(self.disk.iter())
@@ -337,7 +385,7 @@ impl Sim {
                     .collect();
                 vec![(What::SysProcDiskStats, pack(&monitor::SysProcDiskStats { disk }))]
             }
-            Req::GetSysProcBuddyInfo => vec![(
+            DataSource::SysProcBuddyInfo => vec![(
                 What::SysProcBuddyInfo,
                 pack(&monitor::SysProcBuddyInfo {
                     node: vec![
@@ -350,7 +398,7 @@ impl Sim {
                     ],
                 }),
             )],
-            Req::GetSysProcWireless => vec![(
+            DataSource::SysProcWireless => vec![(
                 What::SysProcWireless,
                 pack(&monitor::SysProcWireless {
                     ifw: vec![monitor::WlanInterface {
@@ -364,7 +412,7 @@ impl Sim {
                     }],
                 }),
             )],
-            Req::GetSysProcVmStat => {
+            DataSource::SysProcVmStat => {
                 let v = self.vm;
                 vec![(
                     What::SysProcVmStat,
@@ -383,7 +431,7 @@ impl Sim {
                     }),
                 )]
             }
-            Req::GetProcAcct => self
+            DataSource::ProcAcct => self
                 .procs
                 .iter()
                 .map(|p| {
@@ -414,7 +462,6 @@ impl Sim {
                     )
                 })
                 .collect(),
-            _ => Vec::new(),
         }
     }
 }
@@ -442,8 +489,9 @@ fn monitor_msg(t: monitor::message::Type, payload: prost_types::Any) -> Envelope
 /// Serves one client until it disconnects or goes silent.
 ///
 /// Expects a `Descriptor` first, answers `CreateSession` with a
-/// `SessionInfo`, ignores `GetStartupData` and `KeepAlive`, and answers every
-/// other request with [`Sim::payload`].
+/// `SessionInfo`, ignores `GetStartupData` and `KeepAlive`, and between
+/// `StartCollecting` and `StopCollecting` sends [`Sim::payload`] for every
+/// source of each lane when its interval elapses.
 ///
 /// # Arguments
 ///
@@ -463,6 +511,9 @@ fn serve(mut s: TcpStream, lanes: [u64; 3], keep_alive_us: u64) -> std::io::Resu
     let mut sim = Sim::new(4);
     let mut last_rx = Instant::now();
     let mut last_step = Instant::now();
+    let sources = lane_sources();
+    // Next update per lane while collecting.
+    let mut collecting: Option<[Instant; 3]> = None;
     loop {
         match s.read(&mut buf) {
             Ok(0) => return Ok(()),
@@ -477,6 +528,28 @@ fn serve(mut s: TcpStream, lanes: [u64; 3], keep_alive_us: u64) -> std::io::Resu
         if last_step.elapsed() >= Duration::from_secs(1) {
             sim.step();
             last_step = Instant::now();
+        }
+        if let Some(next) = &mut collecting {
+            let now_i = Instant::now();
+            for (k, due) in next.iter_mut().enumerate() {
+                if lanes[k] == 0 || now_i < *due {
+                    continue;
+                }
+                *due = now_i + Duration::from_micros(lanes[k]);
+                let (sys, mono) = (now(), sim.mono());
+                for src in &sources[k] {
+                    for (what, payload) in sim.payload(*src) {
+                        let data = monitor::Data {
+                            what: what as i32,
+                            system_time_sec: sys,
+                            monotonic_time_sec: mono,
+                            receive_time_sec: 0,
+                            payload: Some(payload),
+                        };
+                        send(&mut s, &monitor_msg(monitor::message::Type::Data, pack(&data)))?;
+                    }
+                }
+            }
         }
         while let Some(env) = dec.next_envelope().map_err(|e| std::io::Error::other(e.to_string()))? {
             if env.origin != Recipient::Collector as i32 {
@@ -505,43 +578,43 @@ fn serve(mut s: TcpStream, lanes: [u64; 3], keep_alive_us: u64) -> std::io::Resu
                         fast_lane_interval: lanes[0],
                         pace_lane_interval: lanes[1],
                         slow_lane_interval: lanes[2],
-                        fast_lane_sources: vec![DataSource::SysProcStat as i32, DataSource::SysProcMemInfo as i32],
-                        pace_lane_sources: vec![
-                            DataSource::ProcInfo as i32,
-                            DataSource::ContextInfo as i32,
-                            DataSource::ProcEvent as i32,
-                            DataSource::SysProcPressure as i32,
-                            DataSource::SysProcDiskStats as i32,
-                        ],
-                        slow_lane_sources: vec![
-                            DataSource::ProcAcct as i32,
-                            DataSource::SysProcBuddyInfo as i32,
-                            DataSource::SysProcWireless as i32,
-                            DataSource::SysProcVmStat as i32,
-                        ],
+                        fast_lane_sources: sources[0].iter().map(|d| *d as i32).collect(),
+                        pace_lane_sources: sources[1].iter().map(|d| *d as i32).collect(),
+                        slow_lane_sources: sources[2].iter().map(|d| *d as i32).collect(),
                         core_count: sim.cores as u32,
                         keep_alive_interval: keep_alive_us,
-                        libtkm_version: SCHEMA_VERSION.into(),
+                        libtkm_version: tkmviewer::proto::SCHEMA_VERSION.into(),
                     };
                     send(&mut s, &monitor_msg(monitor::message::Type::SetSession, pack(&info)))?;
                 }
-                Req::GetStartupData | Req::KeepAlive => {}
-                other => {
-                    let (sys, mono) = (now(), sim.mono());
-                    for (what, payload) in sim.payload(other) {
-                        let data = monitor::Data {
-                            what: what as i32,
-                            system_time_sec: sys,
-                            monotonic_time_sec: mono,
-                            receive_time_sec: 0,
-                            payload: Some(payload),
-                        };
-                        send(&mut s, &monitor_msg(monitor::message::Type::Data, pack(&data)))?;
-                    }
+                Req::StartCollecting => {
+                    println!("start collecting");
+                    let now_i = Instant::now();
+                    collecting.get_or_insert([now_i; 3]);
                 }
+                Req::StopCollecting => {
+                    println!("stop collecting");
+                    collecting = None;
+                }
+                Req::GetStartupData | Req::KeepAlive | Req::Uninitialized => {}
             }
         }
     }
+}
+
+/// Data sources of the fast, pace and slow lanes.
+fn lane_sources() -> [Vec<DataSource>; 3] {
+    [
+        vec![DataSource::SysProcStat, DataSource::SysProcMemInfo, DataSource::LogPackage],
+        vec![
+            DataSource::ProcInfo,
+            DataSource::ContextInfo,
+            DataSource::ProcEvent,
+            DataSource::SysProcPressure,
+            DataSource::SysProcDiskStats,
+        ],
+        vec![DataSource::ProcAcct, DataSource::SysProcBuddyInfo, DataSource::SysProcWireless, DataSource::SysProcVmStat],
+    ]
 }
 
 /// Parses the options, listens on `0.0.0.0:PORT` and serves each client on

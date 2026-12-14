@@ -4047,6 +4047,7 @@ dependencies = [
  "prost-build",
  "prost-types",
  "protoc-bin-vendored",
+ "regex",
  "rfd",
  "ron",
  "rusqlite",

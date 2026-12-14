@@ -19,7 +19,7 @@ use egui_plot::{GridMark, HoverPosition, Line, Plot, PlotPoints, Span, VLine};
 
 use super::widgets::{self as w, PlotWindow, color};
 use super::{SessionView, WINDOWS};
-use crate::model::Model;
+use crate::model::{Logs, Model};
 use crate::sample::{Payload, Sample, TimeSource};
 use crate::store::SessionRow;
 
@@ -40,6 +40,9 @@ pub struct Saved {
     pub view: SessionView,
     /// Every sample, sorted by SystemTime (then MonotonicTime).
     samples: Arc<Vec<Arc<Sample>>>,
+    /// Every log entry of the session, in sample order, and the context
+    /// names of the whole session.
+    pub logs: Logs,
     /// CPU total (%) against SystemTime seconds, the whole session.
     timeline: Vec<[f64; 2]>,
     /// SystemTime seconds of the first sample.
@@ -81,6 +84,10 @@ impl Saved {
             .collect();
         let start = samples.first().map(|s| s.times.system).unwrap_or(row.start);
         let end = samples.last().map(|s| s.times.system).unwrap_or(start).max(start);
+        let mut logs = Logs::with_cap(usize::MAX);
+        for s in &samples {
+            logs.ingest(s);
+        }
         let samples: Arc<Vec<Arc<Sample>>> = Arc::new(samples.into_iter().map(Arc::new).collect());
         let now = snapshot_in(&samples, start, interval_end(start, end, interval));
         let hist = history(&samples, start, interval);
@@ -88,6 +95,7 @@ impl Saved {
             row,
             view,
             samples,
+            logs,
             timeline,
             start,
             end,
@@ -183,7 +191,7 @@ impl Saved {
     }
 
     /// Moves the cursor, clamped to the session.
-    fn set_cursor(&mut self, t: u64) {
+    pub(super) fn set_cursor(&mut self, t: u64) {
         self.cursor = t.clamp(self.start, self.end);
     }
 }

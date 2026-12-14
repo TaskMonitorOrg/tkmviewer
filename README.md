@@ -9,25 +9,39 @@ PostgreSQL database with the tables TkmCollector writes.
 
 ## Interface version
 
-TkmViewer uses [LibTaskMonitor](https://gitlab.com/taskmonitor/libtaskmonitor)
-**v1.1.4** as its interface. The `Envelope`, `Collector` and `Monitor` schemas
-in `proto/` are vendored unchanged from that release, and the About dialog and
-the session info compare a device's `libtkm_version` against it. LibTaskMonitor
-v1.1.4 dropped the protobuf Control module (`Control.proto`); TkmViewer never
-used it and no longer vendors or generates it.
+TkmViewer uses
+[LibTaskMonitor v1.2.0](https://gitlab.com/taskmonitor/libtaskmonitor/-/tags/v1.2.0)
+as its interface, the one TaskMonitor v1.8.0 speaks. The `Envelope`,
+`Collector`, `Monitor` and `Logger` schemas in `proto/` are vendored unchanged
+from that release, and the About dialog and the session info compare a
+device's `libtkm_version` against it.
+
+LibTaskMonitor v1.2.0 removed the `Get*` collector requests: TkmViewer no
+longer polls. After `CreateSession` it sends `GetStartupData` and
+`StartCollecting`, and the device then sends every data source on its own lane
+interval (`taskmonitor.conf`) until TkmViewer sends `StopCollecting` or
+disconnects. The only other request it sends is `KeepAlive`. The same release
+adds the Logger interface: the device forwards the log entries applications
+send to its system logger as `LogPackage` data on the fast lane, which
+TkmViewer records in `tkmLogs` and shows in the Logs tab. (v1.1.4 had already
+dropped the protobuf Control module, `Control.proto`, which TkmViewer never
+used.)
 
 ## Features
 
 - **Live mode over TCP.** Speaks TaskMonitor's protobuf protocol directly
-  (Descriptor, CreateSession, lane polling, KeepAlive). Each connection is a
-  new session; auto-reconnect starts a new one, as TkmReader does.
-- **Device-driven polling.** Lane intervals, the sources in each lane and the
-  keep-alive come from the device's `SessionInfo` reply (taskmonitor.conf on
-  the target). Nothing is hard-coded; the silence timeout is derived from the
-  longest lane.
+  (Descriptor, CreateSession, StartCollecting, KeepAlive, StopCollecting).
+  Each connection is a new session; auto-reconnect starts a new one, as
+  TkmReader does.
+- **Device-driven streaming.** The device pushes each lane's sources on the
+  lane's interval; lane intervals, the sources in each lane and the
+  keep-alive come from its `SessionInfo` reply (taskmonitor.conf on the
+  target). Nothing is polled or hard-coded; the silence timeout is derived
+  from the longest lane.
 - **Recording.** Samples are written in batches (about once a second, bound
-  parameters, one transaction) to `tkmDevices`, `tkmSessions` and the 11 data
-  tables, with `CREATE TABLE` statements copied verbatim from TkmReader.
+  parameters, one transaction) to `tkmDevices`, `tkmSessions`, the 11 data
+  tables and `tkmLogs`, with `CREATE TABLE` statements copied verbatim from
+  TkmReader (see [Log entries](#log-entries) for `tkmLogs`).
 - **Views** (keys 1 to 6):
   - *Overview*: CPU total and per core, memory and swap, PSI pressure, top
     processes, disk busy and process events.
@@ -36,6 +50,12 @@ used it and no longer vendors or generates it.
   - *Contexts*: per-container or per-cgroup totals with history.
   - *Memory*: meminfo breakdown, VM paging rates, all vmstat counters, buddy info.
   - *Disks & Net*: per-disk busy % and ops/s, wireless link quality.
+  - *Logs*: the log entries of the session under a CPU and memory chart,
+    filtered by level and by message text (plain or regular expression), with
+    the context shown by name. Errors are highlighted in dark red, warnings in
+    dark yellow. Selecting an entry shows the data of that moment everywhere;
+    picking a time on a chart scrolls the table there. See
+    [Log entries](#log-entries).
 - **Sessions window** (the database button next to Settings, or Cmd/Ctrl+O):
   the sessions in the database; open one to browse it with the same views,
   or delete it. Databases recorded by `tkmreader` open here too. The window
@@ -63,6 +83,46 @@ used it and no longer vendors or generates it.
 - Click any chart to pick a time: a line marks it on every chart, and tables
   and meters show each source's last value at or before it (live too, for
   up to the last hour). Esc or the × next to "values at" goes back.
+
+## Log entries
+
+TaskMonitor v1.8.0 runs a system logger (a datagram socket,
+`/run/taskmonitor/logger.sock`, see LibTaskMonitor's `Logger` class) and
+forwards what it collects as `LogPackage`s on the fast lane.
+
+**Storage.** `tkmLogs` holds one row per log entry, linked to its session by
+`SessionId` (foreign key to `tkmSessions.Id`, deleted with the session), the
+same table TkmReader-Rust writes. Its other columns are the `Logger.LogEntry`
+fields: `AppName`, `PID`, `ContextId` (the `cid`, as text like in
+`tkmProcInfo`), `Priority` (0 fatal, 1 error, 2 warn, 3 notice, 4 info,
+5 debug, 6 verbose, so `Priority <= 2` selects warnings and worse) and
+`Message`, with the entry's own `system_time_sec` and `monotonic_time_sec` in
+`SystemTime` and `MonotonicTime`. `ReceiveTime` is when the package arrived, as
+in every other table. Databases from earlier versions get `tkmLogs` added on
+first use.
+
+**Logs tab** (key 6):
+
+- The table shows time (on the clock chosen for the charts), level, app, PID,
+  context and message. Live it keeps the newest 10,000 entries; a saved session
+  shows all of them. *Follow* keeps the newest entry in view.
+- *Level* shows one level and everything more severe ("WARN and worse", ...).
+  *Message* filters on the message text, case-insensitive unless *Match case*
+  is ticked; with *Regex* it is a
+  [regular expression](https://docs.rs/regex/latest/regex/#syntax) (an invalid
+  one turns red and keeps the previous result).
+- The Context column shows the context *name*: the entry's `cid` looked up
+  among the `ctx_id` / `ctx_name` pairs of the ProcInfo (and ContextInfo)
+  samples of the session; when the id is unknown, the context of the entry's
+  PID in the newest process list; otherwise the raw id in hex.
+- Error and fatal entries are drawn on dark red, warnings on dark yellow.
+- Selecting an entry picks its time, as a click on a chart does: every chart
+  marks it, and tables and meters in every tab show the data received at that
+  time in the current session. A saved session moves its timeline cursor when
+  the entry is outside the chart interval. Live, an entry older than the
+  interval cannot be picked. The reverse works too: picking a time on any
+  chart scrolls the log table to the entries of that second and selects the
+  first one.
 
 ## Build and run
 
@@ -152,7 +212,8 @@ cargo run --example mock_device -- --fast-ms 1000 --pace-ms 2000 --slow-ms 5000
 cargo run --release -- demo@127.0.0.1:3357
 ```
 
-`mock_device` answers the protocol with synthetic data. `headless_record`
+`mock_device` answers the protocol with synthetic data, log entries of every
+level included, streamed once `StartCollecting` arrives. `headless_record`
 connects without the GUI, records for N seconds and prints a summary:
 
 ```bash
@@ -459,11 +520,11 @@ variables.
 
 | Module | Job |
 | --- | --- |
-| `proto` | prost types from the vendored LibTaskMonitor 1.1.4 `.proto` files |
+| `proto` | prost types from the vendored LibTaskMonitor 1.2.0 `.proto` files |
 | `wire` | frame codec (`varint32 N`, body, padding to `N + 8`) and `Any` packing |
 | `client` | TCP session state machine on its own thread |
 | `store` | recorder thread and reader for SQLite (TkmReader schema) and PostgreSQL (TkmCollector schema) |
-| `model` | bounded time series, rates from cumulative counters, latest snapshots |
+| `model` | bounded time series, rates from cumulative counters, latest snapshots, log entries |
 | `ui` | eframe app and the six views |
 
 Network and database work run on background threads; the UI drains a channel and is

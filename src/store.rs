@@ -21,6 +21,9 @@
 //! `MonotonicTime`, `ReceiveTime`), the data columns listed in [`cols`] and
 //! the owning `SessionId`. List payloads (process list, per-core CPU, disks,
 //! ...) are stored one row per list entry with the same timestamps.
+//! `tkmLogs` (LibTaskMonitor v1.2.0) holds one row per log entry, with the
+//! `LogEntry` fields and the entry's own device times (see [`cols::LOGS`]);
+//! [`reinit`] drops and recreates every table.
 //!
 //! # See also
 //! - TkmReader (C++ reference implementation of this schema), part of the
@@ -42,7 +45,7 @@ use rusqlite::{Connection, OpenFlags, OptionalExtension, params, params_from_ite
 
 use crate::client::DeviceTarget;
 use crate::hash::device_hash;
-use crate::proto::monitor;
+use crate::proto::{logger, monitor};
 use crate::sample::{Payload, Sample, Times};
 
 mod pg;
@@ -194,7 +197,8 @@ impl DbTarget {
     }
 }
 
-/// `CREATE TABLE` statements, verbatim from TkmReader's Query::createTables (SQLite3).
+/// `CREATE TABLE` statements, verbatim from TkmReader's Query::createTables
+/// (SQLite3), plus `tkmLogs` for the LibTaskMonitor v1.2.0 log entries.
 pub const CREATE_TABLES: &str = "\
 CREATE TABLE IF NOT EXISTS tkmDevices (Id INTEGER PRIMARY KEY, Hash TEXT NOT NULL, Name TEXT NOT NULL, Address TEXT NOT NULL, Port INTEGER NOT NULL);\
 CREATE TABLE IF NOT EXISTS tkmSessions (Id INTEGER PRIMARY KEY, Name TEXT NOT NULL, Hash TEXT NOT NULL, CoreCount INTEGER NOT NULL, StartTimestamp INTEGER NOT NULL, EndTimestamp INTEGER NOT NULL, Device INTEGER NOT NULL, CONSTRAINT KFDevice FOREIGN KEY(Device) REFERENCES tkmDevices(Id) ON DELETE CASCADE);\
@@ -208,7 +212,8 @@ CREATE TABLE IF NOT EXISTS tkmProcAcct (Id INTEGER PRIMARY KEY, SystemTime INTEG
 CREATE TABLE IF NOT EXISTS tkmProcInfo (Id INTEGER PRIMARY KEY, SystemTime INTEGER NOT NULL, MonotonicTime INTEGER NOT NULL, ReceiveTime INTEGER NOT NULL, Comm TEXT NOT NULL, PID INTEGER NOT NULL, PPID INTEGER NOT NULL, ContextId TEXT NOT NULL, ContextName TEXT NOT NULL, CpuTime INTEGER NOT NULL, CpuPercent INTEGER NOT NULL, MemRSS INTEGER NOT NULL, MemPSS INTEGER NOT NULL, FDCount INTEGER NOT NULL, SessionId INTEGER NOT NULL, CONSTRAINT KFSession FOREIGN KEY(SessionId) REFERENCES tkmSessions(Id) ON DELETE CASCADE);\
 CREATE TABLE IF NOT EXISTS tkmContextInfo (Id INTEGER PRIMARY KEY, SystemTime INTEGER NOT NULL, MonotonicTime INTEGER NOT NULL, ReceiveTime INTEGER NOT NULL, ContextId TEXT NOT NULL, ContextName TEXT NOT NULL, TotalCpuTime INTEGER NOT NULL, TotalCpuPercent INTEGER NOT NULL, TotalMemRSS INTEGER NOT NULL, TotalMemPSS INTEGER NOT NULL, TotalFDCount INTEGER NOT NULL, SessionId INTEGER NOT NULL, CONSTRAINT KFSession FOREIGN KEY(SessionId) REFERENCES tkmSessions(Id) ON DELETE CASCADE);\
 CREATE TABLE IF NOT EXISTS tkmSysProcBuddyInfo (Id INTEGER PRIMARY KEY, SystemTime INTEGER NOT NULL, MonotonicTime INTEGER NOT NULL, ReceiveTime INTEGER NOT NULL, Name TEXT NOT NULL, Zone TEXT NOT NULL, Data TEXT NOT NULL, SessionId INTEGER NOT NULL, CONSTRAINT KFSession FOREIGN KEY(SessionId) REFERENCES tkmSessions(Id) ON DELETE CASCADE);\
-CREATE TABLE IF NOT EXISTS tkmSysProcWireless (Id INTEGER PRIMARY KEY, SystemTime INTEGER NOT NULL, MonotonicTime INTEGER NOT NULL, ReceiveTime INTEGER NOT NULL, Name TEXT NOT NULL, Status TEXT NOT NULL, QualityLink INTEGER NOT NULL, QualityLevel INTEGER NOT NULL, QualityNoise INTEGER NOT NULL, DiscardedNWId INTEGER NOT NULL, DiscardedCrypt INTEGER NOT NULL, DiscardedFrag INTEGER NOT NULL, DiscardedRetry INTEGER NOT NULL, DiscardedMisc INTEGER NOT NULL, MissedBeacon INTEGER NOT NULL, SessionId INTEGER NOT NULL, CONSTRAINT KFSession FOREIGN KEY(SessionId) REFERENCES tkmSessions(Id) ON DELETE CASCADE);";
+CREATE TABLE IF NOT EXISTS tkmSysProcWireless (Id INTEGER PRIMARY KEY, SystemTime INTEGER NOT NULL, MonotonicTime INTEGER NOT NULL, ReceiveTime INTEGER NOT NULL, Name TEXT NOT NULL, Status TEXT NOT NULL, QualityLink INTEGER NOT NULL, QualityLevel INTEGER NOT NULL, QualityNoise INTEGER NOT NULL, DiscardedNWId INTEGER NOT NULL, DiscardedCrypt INTEGER NOT NULL, DiscardedFrag INTEGER NOT NULL, DiscardedRetry INTEGER NOT NULL, DiscardedMisc INTEGER NOT NULL, MissedBeacon INTEGER NOT NULL, SessionId INTEGER NOT NULL, CONSTRAINT KFSession FOREIGN KEY(SessionId) REFERENCES tkmSessions(Id) ON DELETE CASCADE);\
+CREATE TABLE IF NOT EXISTS tkmLogs (Id INTEGER PRIMARY KEY, SystemTime INTEGER NOT NULL, MonotonicTime INTEGER NOT NULL, ReceiveTime INTEGER NOT NULL, AppName TEXT NOT NULL, PID INTEGER NOT NULL, ContextId TEXT NOT NULL, Priority INTEGER NOT NULL, Message TEXT NOT NULL, SessionId INTEGER NOT NULL, CONSTRAINT KFSession FOREIGN KEY(SessionId) REFERENCES tkmSessions(Id) ON DELETE CASCADE);";
 
 /// Data columns of each table, between the three time columns and SessionId.
 ///
@@ -278,6 +283,13 @@ pub mod cols {
         "Name", "Status", "QualityLink", "QualityLevel", "QualityNoise", "DiscardedNWId",
         "DiscardedCrypt", "DiscardedFrag", "DiscardedRetry", "DiscardedMisc", "MissedBeacon",
     ];
+    /// `tkmLogs` columns: the `logger::LogEntry` fields. The entry's own
+    /// `system_time_sec` and `monotonic_time_sec` are stored in the
+    /// `SystemTime` and `MonotonicTime` columns; `Priority` is the
+    /// `LogEntry.Priority` value (0 fatal, 1 error, 2 warn, 3 notice, 4 info,
+    /// 5 debug, 6 verbose), so `Priority <= 2` selects warnings and worse;
+    /// `ContextId` is text, as in `tkmProcInfo`, because it is a `uint64`.
+    pub const LOGS: &[&str] = &["AppName", "PID", "ContextId", "Priority", "Message"];
 }
 
 /// A data table of the schema, one per TaskMonitor data source.
@@ -305,11 +317,13 @@ pub enum Table {
     SysProcBuddyInfo,
     /// `tkmSysProcWireless` (list: one row per interface)
     SysProcWireless,
+    /// `tkmLogs` (one row per log entry of a `LogPackage`)
+    Logs,
 }
 
 impl Table {
     /// Every table, in the order [`load_session`] reads them.
-    pub const ALL: [Table; 11] = [
+    pub const ALL: [Table; 12] = [
         Table::SysProcStat,
         Table::SysProcMemInfo,
         Table::SysProcPressure,
@@ -321,6 +335,7 @@ impl Table {
         Table::ContextInfo,
         Table::ProcInfo,
         Table::ProcAcct,
+        Table::Logs,
     ];
 
     /// SQL table name, e.g. `"tkmProcInfo"`.
@@ -337,6 +352,7 @@ impl Table {
             Table::ContextInfo => "tkmContextInfo",
             Table::SysProcBuddyInfo => "tkmSysProcBuddyInfo",
             Table::SysProcWireless => "tkmSysProcWireless",
+            Table::Logs => "tkmLogs",
         }
     }
 
@@ -354,6 +370,7 @@ impl Table {
             Table::ContextInfo => cols::CONTEXT_INFO,
             Table::SysProcBuddyInfo => cols::SYS_PROC_BUDDY_INFO,
             Table::SysProcWireless => cols::SYS_PROC_WIRELESS,
+            Table::Logs => cols::LOGS,
         }
     }
 
@@ -405,9 +422,17 @@ fn r(v: f32) -> Value {
 /// The table and one row of values per stored row, each in the order of
 /// [`Table::columns`] (without the time columns and `SessionId`). The
 /// all-CPU line of /proc/stat is stored as a row named `cpu` before the
-/// per-core rows.
+/// per-core rows. A `LogPackage` gives one row per entry; its times are
+/// added by [`stored_rows`].
 pub fn rows_of(p: &Payload) -> (Table, Vec<Vec<Value>>) {
     match p {
+        Payload::LogPackage(l) => (
+            Table::Logs,
+            l.entry
+                .iter()
+                .map(|e| vec![t(&e.app_name), i(e.pid), t(&e.cid.to_string()), i(e.prio), t(&e.message)])
+                .collect(),
+        ),
         Payload::ProcEvent(e) => (
             Table::ProcEvent,
             vec![vec![i(e.fork_count), i(e.exec_count), i(e.exit_count), i(e.uid_count), i(e.gid_count)]],
@@ -535,6 +560,36 @@ pub fn rows_of(p: &Payload) -> (Table, Vec<Vec<Value>>) {
                 .collect(),
         ),
     }
+}
+
+/// Maps a sample to its table and rows: the three time columns, then the
+/// data columns of [`rows_of`] (no `SessionId`).
+///
+/// Every row takes the sample's times, except log entries, which keep the
+/// device times of the entry itself (`LogEntry.system_time_sec` and
+/// `monotonic_time_sec`) and the sample's receive time.
+pub fn stored_rows(s: &Sample) -> (Table, Vec<Vec<Value>>) {
+    let (table, rows) = rows_of(&s.payload);
+    let rows = match &s.payload {
+        Payload::LogPackage(l) => rows
+            .into_iter()
+            .zip(&l.entry)
+            .map(|(data, e)| with_times(e.system_time_sec, e.monotonic_time_sec, s.times.receive, data))
+            .collect(),
+        _ => rows
+            .into_iter()
+            .map(|data| with_times(s.times.system, s.times.monotonic, s.times.receive, data))
+            .collect(),
+    };
+    (table, rows)
+}
+
+/// A row with the three time columns before the data columns.
+fn with_times(system: u64, monotonic: u64, receive: u64, data: Vec<Value>) -> Vec<Value> {
+    let mut vals = Vec::with_capacity(data.len() + 4);
+    vals.extend([i(system), i(monotonic), i(receive)]);
+    vals.extend(data);
+    vals
 }
 
 // ---------------------------------------------------------------------------
@@ -700,6 +755,47 @@ pub fn open_rw(path: &Path) -> rusqlite::Result<Connection> {
     conn.execute_batch("PRAGMA foreign_keys = ON;")?;
     conn.execute_batch(CREATE_TABLES)?;
     Ok(conn)
+}
+
+/// Every table of the schema, children before `tkmSessions` and `tkmDevices`.
+fn all_table_names() -> Vec<&'static str> {
+    let mut names: Vec<&str> = Table::ALL.iter().map(|t| t.name()).collect();
+    names.extend(["tkmSessions", "tkmDevices"]);
+    names
+}
+
+/// Reinitializes a database: drops every TkmReader table, data
+/// and sessions included, and creates the current schema empty, in one
+/// transaction.
+///
+/// SQLite: a missing file is created. PostgreSQL: the tables are dropped
+/// with `CASCADE`, so foreign keys from other tables do not block it.
+///
+/// # Arguments
+/// * `db` - SQLite file or PostgreSQL server.
+///
+/// # Errors
+/// Database errors; nothing is dropped then.
+pub fn reinit(db: &DbTarget) -> Result<()> {
+    match db {
+        DbTarget::Sqlite(path) => {
+            if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
+                let _ = std::fs::create_dir_all(dir);
+            }
+            let mut conn = Connection::open(path)?;
+            conn.busy_timeout(Duration::from_secs(5))?;
+            let tx = conn.transaction()?;
+            let drop: String = all_table_names().iter().map(|n| format!("DROP TABLE IF EXISTS {n};")).collect();
+            tx.execute_batch(&drop)?;
+            tx.execute_batch(CREATE_TABLES)?;
+            tx.commit()?;
+            Ok(())
+        }
+        DbTarget::Postgres(cfg) => {
+            let drop: String = all_table_names().iter().map(|n| format!("DROP TABLE IF EXISTS {n} CASCADE;")).collect();
+            pg::reinit(cfg, &drop)
+        }
+    }
 }
 
 /// The recorder's connection. One lives per recorder, so the size gap
@@ -898,7 +994,7 @@ impl Writer {
                 // Full rows per table, tables in the order first seen.
                 let mut by_table: Vec<(Table, Vec<Vec<Value>>)> = Vec::new();
                 for s in &batch {
-                    let (table, rows) = rows_of(&s.payload);
+                    let (table, rows) = stored_rows(s);
                     let k = match by_table.iter().position(|(t, _)| *t == table) {
                         Some(k) => k,
                         None => {
@@ -906,7 +1002,7 @@ impl Writer {
                             by_table.len() - 1
                         }
                     };
-                    by_table[k].1.extend(rows.into_iter().map(|row| full_row(&s.times, row, sid)));
+                    by_table[k].1.extend(rows.into_iter().map(|row| full_row(row, sid)));
                 }
                 sink.pg_write(&by_table)
             }
@@ -948,25 +1044,20 @@ pub fn session_name(target: &DeviceTarget, started: u64) -> String {
 /// # Errors
 /// SQLite errors from preparing or executing the insert.
 pub fn insert_sample(conn: &Connection, session_id: i64, s: &Sample) -> rusqlite::Result<u64> {
-    let (table, rows) = rows_of(&s.payload);
+    let (table, rows) = stored_rows(s);
     let mut stmt = conn.prepare_cached(&table.insert_sql())?;
     let n = rows.len() as u64;
     for row in rows {
-        stmt.execute(params_from_iter(full_row(&s.times, row, session_id)))?;
+        stmt.execute(params_from_iter(full_row(row, session_id)))?;
     }
     Ok(n)
 }
 
-/// A stored row in table column order: the three times, the data values
-/// from [`rows_of`], then `SessionId`.
-fn full_row(times: &Times, data: Vec<Value>, session_id: i64) -> Vec<Value> {
-    let mut vals = Vec::with_capacity(data.len() + 4);
-    vals.push(i(times.system));
-    vals.push(i(times.monotonic));
-    vals.push(i(times.receive));
-    vals.extend(data);
-    vals.push(Value::Integer(session_id));
-    vals
+/// A stored row in table column order: a row of [`stored_rows`] (the three
+/// times and the data values), then `SessionId`.
+fn full_row(mut row: Vec<Value>, session_id: i64) -> Vec<Value> {
+    row.push(Value::Integer(session_id));
+    row
 }
 
 // ---------------------------------------------------------------------------
@@ -1175,6 +1266,20 @@ impl Grouper {
         let t = RowVals { vals, base: 0 };
         let times = Times { system: t.u(0), monotonic: t.u(1), receive: t.u(2) };
         let v = RowVals { vals, base: 3 };
+        if table == Table::Logs {
+            // One package per stored entry; the entry keeps its own times.
+            let entry = logger::LogEntry {
+                app_name: v.s(0),
+                pid: v.u32(1),
+                cid: v.u(2),
+                prio: v.i32(3),
+                message: v.s(4),
+                system_time_sec: times.system,
+                monotonic_time_sec: times.monotonic,
+            };
+            f(Sample { times, payload: Payload::LogPackage(logger::LogPackage { entry: vec![entry] }) });
+            return;
+        }
         if !table.is_list() {
             f(Sample { times, payload: single_row(table, &v) });
             return;
@@ -1619,7 +1724,8 @@ mod tests {
         let _ = std::fs::remove_file(&path);
     }
 
-    /// Same round trip against a PostgreSQL server, when
+    /// Same round trip, then the logs and reinit check, against a
+    /// PostgreSQL server, when
     /// `TKMVIEWER_TEST_PG` holds its URL (`postgresql://user@host/db`, the
     /// password from `PGPASSWORD`); skipped otherwise.
     #[test]
@@ -1630,7 +1736,62 @@ mod tests {
         };
         let db = DbTarget::from_arg(&url);
         assert!(matches!(db, DbTarget::Postgres(_)), "not a PostgreSQL URL");
-        round_trip(db, &format!("tkmviewer-test-{}", std::process::id()));
+        round_trip(db.clone(), &format!("tkmviewer-test-{}", std::process::id()));
+        // In the same test, so the two never run at once: this one drops
+        // every TkmViewer table on that server (use a scratch database).
+        logs_and_reinit(db, "logs");
+    }
+
+    /// Records a session with logs, then reinitializes the database.
+    fn logs_and_reinit(db: DbTarget, hash: &str) {
+        reinit(&db).unwrap();
+        {
+            let rec = Recorder::open(&db).unwrap();
+            rec.begin_session(monitor::SessionInfo { hash: hash.into(), ..Default::default() }, DeviceTarget::default(), 1000);
+            rec.sample(Arc::new(Sample {
+                times: Times { system: 100, monotonic: 50, receive: 101 },
+                payload: Payload::LogPackage(logger::LogPackage {
+                    entry: vec![
+                        logger::LogEntry { app_name: "app".into(), pid: 9, cid: u64::MAX, prio: 1, message: "it's broken".into(), system_time_sec: 98, monotonic_time_sec: 48 },
+                        logger::LogEntry { app_name: "b".into(), prio: 4, message: "ok".into(), system_time_sec: 99, monotonic_time_sec: 49, ..Default::default() },
+                    ],
+                }),
+            }));
+            rec.end_session(2000);
+            assert_eq!(*rec.stats.last_error.lock().unwrap(), None);
+        }
+        let sessions = list_sessions(&db).unwrap();
+        assert_eq!(sessions.len(), 1);
+        let mut got = vec![];
+        load_session(&db, sessions[0].id, |s| got.push(s), |_| {}).unwrap();
+        let logs: Vec<_> = got
+            .iter()
+            .filter_map(|s| match &s.payload {
+                Payload::LogPackage(l) => Some((s.times, l.entry[0].clone())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(logs.len(), 2);
+        assert_eq!(logs[0].0, Times { system: 98, monotonic: 48, receive: 101 });
+        let e = &logs[0].1;
+        assert_eq!((e.app_name.as_str(), e.pid, e.cid, e.prio, e.message.as_str()), ("app", 9, u64::MAX, 1, "it's broken"));
+        assert_eq!((e.system_time_sec, e.monotonic_time_sec), (98, 48));
+        assert_eq!(logs[1].1.message, "ok");
+        reinit(&db).unwrap();
+        assert!(list_sessions(&db).unwrap().is_empty());
+    }
+
+    #[test]
+    fn logs_and_reinit_sqlite() {
+        let path = tmp("logs");
+        // An old database without tkmLogs and with a stray row.
+        {
+            let c = Connection::open(&path).unwrap();
+            c.execute_batch(&CREATE_TABLES.replace("CREATE TABLE IF NOT EXISTS tkmLogs", "CREATE TABLE IF NOT EXISTS tkmOld")).unwrap();
+            c.execute("INSERT INTO tkmDevices (Hash,Name,Address,Port) VALUES ('d','d','a',1)", []).unwrap();
+        }
+        logs_and_reinit(DbTarget::Sqlite(path.clone()), "logs");
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]
