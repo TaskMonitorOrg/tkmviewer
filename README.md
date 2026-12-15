@@ -10,8 +10,8 @@ PostgreSQL database with the tables TkmCollector writes.
 ## Interface version
 
 TkmViewer uses
-[LibTaskMonitor v1.2.0](https://gitlab.com/taskmonitor/libtaskmonitor/-/tags/v1.2.0)
-as its interface, the one TaskMonitor v1.8.0 speaks. The `Envelope`,
+[LibTaskMonitor v1.4.0](https://gitlab.com/taskmonitor/libtaskmonitor/-/tags/v1.4.0)
+as its interface. The `Envelope`,
 `Collector`, `Monitor` and `Logger` schemas in `proto/` are vendored unchanged
 from that release, and the About dialog and the session info compare a
 device's `libtkm_version` against it.
@@ -26,6 +26,19 @@ send to its system logger as `LogPackage` data on the fast lane, which
 TkmViewer records in `tkmLogs` and shows in the Logs tab. (v1.1.4 had already
 dropped the protobuf Control module, `Control.proto`, which TkmViewer never
 used.)
+
+LibTaskMonitor v1.3.0 adds `cpid` to `LogEntry`: the process id as the logging
+process sees it in its own pid namespace, while TaskMonitor sets `pid` to the
+id in the root namespace. The fields after it are renumbered, so v1.2.0 and
+v1.3.0 log entries are not wire compatible. TkmViewer stores it in the `CPID`
+column of `tkmLogs` and shows it in the Logs tab.
+
+LibTaskMonitor v1.4.0 adds `nstgid` to `ProcInfoEntry`: the process id in the
+process's own pid namespace, used to map log entries to their process. It
+likewise renumbers the fields after it, so process info from an older device
+does not decode. TkmViewer stores it in a `CPID` column of `tkmProcInfo`,
+after `PPID`, and shows it as the CPID column next to PID in the Processes
+tab.
 
 ## Features
 
@@ -50,11 +63,10 @@ used.)
   - *Contexts*: per-container or per-cgroup totals with history.
   - *Memory*: meminfo breakdown, VM paging rates, all vmstat counters, buddy info.
   - *Disks & Net*: per-disk busy % and ops/s, wireless link quality.
-  - *Logs*: the log entries of the session under a CPU and memory chart,
-    filtered by level and by message text (plain or regular expression), with
+  - *Logs*: the log entries of the session, filtered by level and by message text (plain or regular expression), with
     the context shown by name. Errors are highlighted in dark red, warnings in
-    dark yellow. Selecting an entry shows the data of that moment everywhere;
-    picking a time on a chart scrolls the table there. See
+    dark yellow. Selecting an entry shows the data of that moment in the
+    other tabs; picking a time on a chart scrolls the table there. See
     [Log entries](#log-entries).
 - **Sessions window** (the database button next to Settings, or Cmd/Ctrl+O):
   the sessions in the database; open one to browse it with the same views,
@@ -93,18 +105,20 @@ forwards what it collects as `LogPackage`s on the fast lane.
 **Storage.** `tkmLogs` holds one row per log entry, linked to its session by
 `SessionId` (foreign key to `tkmSessions.Id`, deleted with the session), the
 same table TkmReader-Rust writes. Its other columns are the `Logger.LogEntry`
-fields: `AppName`, `PID`, `ContextId` (the `cid`, as text like in
+fields: `AppName`, `PID` (root pid namespace), `CPID` (the logger's pid
+namespace, since v1.3.0), `ContextId` (the `cid`, as text like in
 `tkmProcInfo`), `Priority` (0 fatal, 1 error, 2 warn, 3 notice, 4 info,
 5 debug, 6 verbose, so `Priority <= 2` selects warnings and worse) and
 `Message`, with the entry's own `system_time_sec` and `monotonic_time_sec` in
 `SystemTime` and `MonotonicTime`. `ReceiveTime` is when the package arrived, as
 in every other table. Databases from earlier versions get `tkmLogs` added on
-first use.
+first use, and a `tkmLogs` or `tkmProcInfo` without `CPID` gets the column
+(old rows read 0).
 
 **Logs tab** (key 6):
 
 - The table shows time (on the clock chosen for the charts), level, app, PID,
-  context and message. Live it keeps the newest 10,000 entries; a saved session
+  CPID, context and message. Live it keeps the newest 10,000 entries; a saved session
   shows all of them. *Follow* keeps the newest entry in view.
 - *Level* shows one level and everything more severe ("WARN and worse", ...).
   *Message* filters on the message text, case-insensitive unless *Match case*
@@ -118,7 +132,7 @@ first use.
 - Error and fatal entries are drawn on dark red, warnings on dark yellow.
 - Selecting an entry picks its time, as a click on a chart does: every chart
   marks it, and tables and meters in every tab show the data received at that
-  time in the current session. A saved session moves its timeline cursor when
+  time in the current session. The Logs tab itself holds only the table. A saved session moves its timeline cursor when
   the entry is outside the chart interval. Live, an entry older than the
   interval cannot be picked. The reverse works too: picking a time on any
   chart scrolls the log table to the entries of that second and selects the
@@ -520,7 +534,7 @@ variables.
 
 | Module | Job |
 | --- | --- |
-| `proto` | prost types from the vendored LibTaskMonitor 1.2.0 `.proto` files |
+| `proto` | prost types from the vendored LibTaskMonitor 1.4.0 `.proto` files |
 | `wire` | frame codec (`varint32 N`, body, padding to `N + 8`) and `Any` packing |
 | `client` | TCP session state machine on its own thread |
 | `store` | recorder thread and reader for SQLite (TkmReader schema) and PostgreSQL (TkmCollector schema) |

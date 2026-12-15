@@ -1,18 +1,20 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Logs tab: the log entries TaskMonitor forwards from the device's system
-//! logger (LibTaskMonitor v1.2.0 `LogPackage`s), with a CPU and memory chart
-//! above them.
+//! logger (LibTaskMonitor v1.2.0 `LogPackage`s, `cpid` since v1.3.0).
 //!
 //! - Filters: lowest severity shown, and text in the message, plain or as a
 //!   regular expression.
+//! - PID is the process id in the root pid namespace, CPID (LibTaskMonitor
+//!   v1.3.0) the same process as the logger saw it in its own namespace.
 //! - The Context column shows the context *name*: the entry's `cid` looked up
 //!   among the `ctx_id`/`ctx_name` pairs of the ProcInfo and ContextInfo
 //!   samples ([`Logs::context_name`]).
 //! - Errors and fatal entries are drawn on dark red, warnings on dark yellow.
 //! - Selecting a row picks its time: every chart, table and meter shows the
 //!   data of that moment ([`show`] returns the times, the app picks them).
-//!   A time picked on a chart scrolls the table to the entries at that time.
+//!   A time picked on a chart in another tab scrolls the table to the
+//!   entries at that time.
 //!
 //! # See also
 //! - Regular expression syntax: <https://docs.rs/regex/latest/regex/#syntax>
@@ -21,7 +23,7 @@ use egui::{Color32, RichText, Ui};
 use egui_extras::{Column, TableBuilder};
 use regex::{Regex, RegexBuilder};
 
-use super::widgets::{self as w, Series, TABLE_CELL_MARGIN, View, color, panel, time_plot};
+use super::widgets::{self as w, TABLE_CELL_MARGIN, View, color};
 use crate::model::{LogRow, Logs, log_priority};
 use crate::proto::logger::log_entry::Priority;
 use crate::sample::{TimeSource, Times};
@@ -32,8 +34,6 @@ pub const ERROR_BG: Color32 = Color32::from_rgb(0x8b, 0x00, 0x00);
 pub const WARN_BG: Color32 = Color32::from_rgb(0x7a, 0x62, 0x00);
 /// Text on [`ERROR_BG`] and [`WARN_BG`].
 const HIGHLIGHT_TEXT: Color32 = Color32::from_gray(0xf4);
-/// Height of the chart above the table.
-const CHART_H: f32 = 110.0;
 
 /// Every priority, most severe first, as offered by the level filter.
 const LEVELS: [Priority; 7] =
@@ -218,23 +218,6 @@ pub fn show(ui: &mut Ui, v: &View, logs: &Logs, st: &mut State) -> Option<Times>
     let win = v.win;
     toolbar(ui, logs, st);
     ui.add_space(4.0);
-    panel(ui, "CPU and memory", |ui| {
-        let hm = v.hist;
-        time_plot(
-            ui,
-            "logs_chart",
-            CHART_H,
-            win,
-            Some(100.0),
-            "%",
-            vec![
-                Series::new("cpu", color::cyan(), hm.cpu_total.all.points_in(win.src, win.from, win.to)).filled(),
-                Series::new("mem used", color::purple(), hm.mem_used_pct.points_in(win.src, win.from, win.to)),
-            ],
-        );
-    });
-    ui.add_space(4.0);
-
     refilter(logs, st);
     if logs.rows.is_empty() {
         ui.add_space(12.0);
@@ -354,15 +337,27 @@ fn table(ui: &mut Ui, logs: &Logs, st: &mut State, src: TimeSource, scroll: Opti
         .column(Column::initial(64.0).at_least(50.0))
         .column(Column::initial(130.0).at_least(60.0).clip(true))
         .column(Column::initial(64.0).at_least(40.0))
+        .column(Column::initial(64.0).at_least(40.0))
         .column(Column::initial(140.0).at_least(60.0).clip(true))
         .column(Column::remainder().at_least(160.0).clip(true));
     if let Some(r) = scroll {
         tb = tb.scroll_to_row(r, Some(egui::Align::Center));
     }
     tb.header(22.0, |mut h| {
-        for label in ["Time", "Level", "App", "PID", "Context", "Message"] {
+        for (label, tip) in [
+            ("Time", ""),
+            ("Level", ""),
+            ("App", ""),
+            ("PID", "Process id in the root pid namespace"),
+            ("CPID", "Process id as the logging process sees it, in its own pid namespace (a container's numbering)"),
+            ("Context", ""),
+            ("Message", ""),
+        ] {
             h.col(|ui| {
-                ui.label(RichText::new(label).strong().color(color::dim()));
+                let l = ui.label(RichText::new(label).strong().color(color::dim()));
+                if !tip.is_empty() {
+                    l.on_hover_text(tip);
+                }
             });
         }
     })
@@ -402,6 +397,10 @@ fn table(ui: &mut Ui, logs: &Logs, st: &mut State, src: TimeSource, scroll: Opti
             row.col(|ui| {
                 cell_bg(ui);
                 ui.label(fg(RichText::new(r.entry.pid.to_string()).monospace(), true));
+            });
+            row.col(|ui| {
+                cell_bg(ui);
+                ui.label(fg(RichText::new(r.entry.cpid.to_string()).monospace(), true));
             });
             row.col(|ui| {
                 cell_bg(ui);

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Vendored from LibTaskMonitor 1.2.0 (https://gitlab.com/taskmonitor/libtaskmonitor).
+// Vendored from LibTaskMonitor 1.4.0 (https://gitlab.com/taskmonitor/libtaskmonitor).
 
 syntax = "proto3";
 
@@ -127,13 +127,14 @@ message ProcInfoEntry {
     string comm = 1;
     uint32 pid = 2;
     uint32 ppid = 3;
-    uint64 ctx_id = 4;
-    string ctx_name = 5;
-    uint64 cpu_time = 6;
-    uint32 cpu_percent = 7;
-    uint64 mem_rss = 8;
-    uint64 mem_pss = 9;
-    uint32 fd_count = 10;
+    uint32 nstgid = 4;
+    uint64 ctx_id = 5;
+    string ctx_name = 6;
+    uint64 cpu_time = 7;
+    uint32 cpu_percent = 8;
+    uint64 mem_rss = 9;
+    uint64 mem_pss = 10;
+    uint32 fd_count = 11;
 }
 
 message ProcInfo {

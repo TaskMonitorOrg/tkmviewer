@@ -10,7 +10,7 @@
 //! reads the Descriptor, answers CreateSession with a SessionInfo carrying the
 //! lane intervals given on the command line and, once the client sends
 //! StartCollecting, streams synthetic Data for each lane on its timer
-//! (LibTaskMonitor v1.2.0), log packages included. Drops a client that stays
+//! (LibTaskMonitor v1.4.0), log packages included. Drops a client that stays
 //! silent past the keep-alive.
 
 use std::io::{ErrorKind, Read, Write};
@@ -238,6 +238,8 @@ impl Sim {
                         logger::LogEntry {
                             app_name: comm,
                             pid,
+                            // Root context: same pid; containers: their own numbering.
+                            cpid: if ctx == CONTEXTS[0].1 { pid } else { pid % 97 + 1 },
                             cid: ctx,
                             prio: prio as i32,
                             message,
@@ -323,6 +325,7 @@ impl Sim {
                         comm: p.comm.clone(),
                         pid: p.pid,
                         ppid: p.ppid,
+                        nstgid: if p.ctx == 0 { p.pid } else { p.pid % 97 + 1 },
                         ctx_id: CONTEXTS[p.ctx].1,
                         ctx_name: CONTEXTS[p.ctx].0.into(),
                         cpu_time: p.cpu_time,

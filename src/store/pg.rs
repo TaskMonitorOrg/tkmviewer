@@ -91,6 +91,10 @@ pub fn create_tables() -> String {
 pub fn open_rw(cfg: &PgConfig) -> Result<Client> {
     let mut c = connect(cfg)?;
     c.batch_execute(&create_tables())?;
+    // Tables from older TkmReader 2.0.0 betas lack the later columns.
+    for (table, column) in super::ADDED_COLUMNS {
+        c.batch_execute(&format!("ALTER TABLE {table} ADD COLUMN IF NOT EXISTS {column} BIGINT NOT NULL DEFAULT 0;"))?;
+    }
     Ok(c)
 }
 
@@ -381,7 +385,7 @@ mod tests {
         assert!(sql.contains("CoreCount BIGINT NOT NULL, StartTimestamp BIGINT NOT NULL, EndTimestamp BIGINT NOT NULL, Device INTEGER NOT NULL,"));
         assert!(sql.contains("ReceiveTime BIGINT NOT NULL, Major INTEGER NOT NULL, Minor INTEGER NOT NULL, Name TEXT NOT NULL, ReadsCompleted BIGINT NOT NULL"));
         assert!(sql.contains("CPUSomeAvg10 REAL NOT NULL"));
-        assert!(sql.contains("CREATE TABLE IF NOT EXISTS tkmLogs (Id SERIAL PRIMARY KEY, SystemTime BIGINT NOT NULL, MonotonicTime BIGINT NOT NULL, ReceiveTime BIGINT NOT NULL, AppName TEXT NOT NULL, PID BIGINT NOT NULL, ContextId TEXT NOT NULL, Priority BIGINT NOT NULL, Message TEXT NOT NULL, SessionId INTEGER NOT NULL,"));
+        assert!(sql.contains("CREATE TABLE IF NOT EXISTS tkmLogs (Id SERIAL PRIMARY KEY, SystemTime BIGINT NOT NULL, MonotonicTime BIGINT NOT NULL, ReceiveTime BIGINT NOT NULL, AppName TEXT NOT NULL, PID BIGINT NOT NULL, CPID BIGINT NOT NULL, ContextId TEXT NOT NULL, Priority BIGINT NOT NULL, Message TEXT NOT NULL, SessionId INTEGER NOT NULL,"));
         assert_eq!(sql.matches("SERIAL PRIMARY KEY").count(), 14);
         assert_eq!(sql.matches("SessionId INTEGER NOT NULL").count(), 12);
     }

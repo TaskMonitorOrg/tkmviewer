@@ -24,6 +24,9 @@ use crate::proto::monitor::ProcInfoEntry;
 pub enum Col {
     /// Process id.
     Pid,
+    /// Process id in the process's own pid namespace (`nstgid`,
+    /// LibTaskMonitor v1.4.0).
+    Cpid,
     /// Parent process id.
     Ppid,
     /// Command name (case-insensitive).
@@ -67,6 +70,7 @@ impl Default for State {
 fn cmp(a: &ProcInfoEntry, b: &ProcInfoEntry, col: Col) -> std::cmp::Ordering {
     match col {
         Col::Pid => a.pid.cmp(&b.pid),
+        Col::Cpid => a.nstgid.cmp(&b.nstgid),
         Col::Ppid => a.ppid.cmp(&b.ppid),
         Col::Name => a.comm.to_lowercase().cmp(&b.comm.to_lowercase()),
         Col::Context => a.ctx_name.cmp(&b.ctx_name),
@@ -204,6 +208,7 @@ fn table(ui: &mut Ui, list: &[(&ProcInfoEntry, usize)], st: &mut State) {
         .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
         .column(Column::exact(64.0))
         .column(Column::exact(64.0))
+        .column(Column::exact(64.0))
         .column(Column::remainder().at_least(120.0).clip(true))
         .column(Column::initial(130.0).at_least(60.0).clip(true))
         .column(Column::exact(92.0))
@@ -214,6 +219,7 @@ fn table(ui: &mut Ui, list: &[(&ProcInfoEntry, usize)], st: &mut State) {
         .header(22.0, |mut h| {
             for (label, col) in [
                 ("PID", Col::Pid),
+                ("CPID", Col::Cpid),
                 ("PPID", Col::Ppid),
                 ("Name", Col::Name),
                 ("Context", Col::Context),
@@ -232,6 +238,9 @@ fn table(ui: &mut Ui, list: &[(&ProcInfoEntry, usize)], st: &mut State) {
                 row.set_selected(st.selected == Some(p.pid));
                 row.col(|ui| {
                     ui.label(RichText::new(p.pid.to_string()).monospace());
+                });
+                row.col(|ui| {
+                    ui.label(RichText::new(p.nstgid.to_string()).monospace().color(color::dim()));
                 });
                 row.col(|ui| {
                     ui.label(RichText::new(p.ppid.to_string()).monospace().color(color::dim()));
@@ -288,6 +297,7 @@ fn detail(ui: &mut Ui, m: &Model, hm: &Model, win: PlotWindow, pid: u32, st: &mu
     egui::ScrollArea::vertical().show(ui, |ui| {
         if let Some(p) = info {
             egui::Grid::new("pinfo").num_columns(2).spacing([16.0, 2.0]).show(ui, |ui| {
+                kv(ui, "CPID", p.nstgid.to_string());
                 kv(ui, "Parent PID", p.ppid.to_string());
                 kv(ui, "Context", format!("{} ({:x})", p.ctx_name, p.ctx_id));
                 kv(ui, "CPU", format!("{}%", p.cpu_percent));

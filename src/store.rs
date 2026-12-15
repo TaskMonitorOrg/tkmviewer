@@ -21,7 +21,7 @@
 //! `MonotonicTime`, `ReceiveTime`), the data columns listed in [`cols`] and
 //! the owning `SessionId`. List payloads (process list, per-core CPU, disks,
 //! ...) are stored one row per list entry with the same timestamps.
-//! `tkmLogs` (LibTaskMonitor v1.2.0) holds one row per log entry, with the
+//! `tkmLogs` (LibTaskMonitor v1.2.0, `CPID` since v1.3.0) holds one row per log entry, with the
 //! `LogEntry` fields and the entry's own device times (see [`cols::LOGS`]);
 //! [`reinit`] drops and recreates every table.
 //!
@@ -198,7 +198,8 @@ impl DbTarget {
 }
 
 /// `CREATE TABLE` statements, verbatim from TkmReader's Query::createTables
-/// (SQLite3), plus `tkmLogs` for the LibTaskMonitor v1.2.0 log entries.
+/// (SQLite3), plus `tkmLogs` for the LibTaskMonitor log entries (v1.2.0,
+/// `CPID` since v1.3.0); `tkmProcInfo.CPID` (`nstgid`) since v1.4.0.
 pub const CREATE_TABLES: &str = "\
 CREATE TABLE IF NOT EXISTS tkmDevices (Id INTEGER PRIMARY KEY, Hash TEXT NOT NULL, Name TEXT NOT NULL, Address TEXT NOT NULL, Port INTEGER NOT NULL);\
 CREATE TABLE IF NOT EXISTS tkmSessions (Id INTEGER PRIMARY KEY, Name TEXT NOT NULL, Hash TEXT NOT NULL, CoreCount INTEGER NOT NULL, StartTimestamp INTEGER NOT NULL, EndTimestamp INTEGER NOT NULL, Device INTEGER NOT NULL, CONSTRAINT KFDevice FOREIGN KEY(Device) REFERENCES tkmDevices(Id) ON DELETE CASCADE);\
@@ -209,11 +210,11 @@ CREATE TABLE IF NOT EXISTS tkmSysProcDiskStats (Id INTEGER PRIMARY KEY, SystemTi
 CREATE TABLE IF NOT EXISTS tkmSysProcPressure (Id INTEGER PRIMARY KEY, SystemTime INTEGER NOT NULL, MonotonicTime INTEGER NOT NULL, ReceiveTime INTEGER NOT NULL, CPUSomeAvg10 REAL NOT NULL, CPUSomeAvg60 REAL NOT NULL, CPUSomeAvg300 REAL NOT NULL, CPUSomeTotal INTEGER NOT NULL, CPUFullAvg10 REAL NOT NULL, CPUFullAvg60 REAL NOT NULL, CPUFullAvg300 REAL NOT NULL, CPUFullTotal INTEGER NOT NULL, MEMSomeAvg10 REAL NOT NULL, MEMSomeAvg60 REAL NOT NULL, MEMSomeAvg300 REAL NOT NULL, MEMSomeTotal INTEGER NOT NULL, MEMFullAvg10 REAL NOT NULL, MEMFullAvg60 REAL NOT NULL, MEMFullAvg300 REAL NOT NULL, MEMFullTotal INTEGER NOT NULL, IOSomeAvg10 REAL NOT NULL, IOSomeAvg60 REAL NOT NULL, IOSomeAvg300 REAL NOT NULL, IOSomeTotal INTEGER NOT NULL, IOFullAvg10 REAL NOT NULL, IOFullAvg60 REAL NOT NULL, IOFullAvg300 REAL NOT NULL, IOFullTotal INTEGER NOT NULL, SessionId INTEGER NOT NULL, CONSTRAINT KFSession FOREIGN KEY(SessionId) REFERENCES tkmSessions(Id) ON DELETE CASCADE);\
 CREATE TABLE IF NOT EXISTS tkmSysProcVMStat (Id INTEGER PRIMARY KEY, SystemTime INTEGER NOT NULL, MonotonicTime INTEGER NOT NULL, ReceiveTime INTEGER NOT NULL, PGpgin INTEGER NOT NULL, PGpgout INTEGER NOT NULL, PSwpin INTEGER NOT NULL, PSwpout INTEGER NOT NULL, PGmajfault INTEGER NOT NULL, PGreuse INTEGER NOT NULL, PGStealKswapd INTEGER NOT NULL, PGStealDirect INTEGER NOT NULL, PGStealKhugepaged INTEGER NOT NULL, PGStealAnon INTEGER NOT NULL, PGStealFile INTEGER NOT NULL, PGScanKswapd INTEGER NOT NULL, PGScanDirect INTEGER NOT NULL, PGScanKhugepaged INTEGER NOT NULL, PGScanDirectThrottle INTEGER NOT NULL, PGScanAnon INTEGER NOT NULL, PGScanFile INTEGER NOT NULL, OOMKill INTEGER NOT NULL, CompactStall INTEGER NOT NULL, CompactFail INTEGER NOT NULL, CompactSuccess INTEGER NOT NULL, ThpFaultAlloc INTEGER NOT NULL, ThpCollapseAlloc INTEGER NOT NULL, ThpCollapseAllocFailed INTEGER NOT NULL, ThpFileAlloc INTEGER NOT NULL, ThpFileMapped INTEGER NOT NULL, ThpSplitPage INTEGER NOT NULL, ThpSplitPageFailed INTEGER NOT NULL, ThpZeroPageAlloc INTEGER NOT NULL, ThpZeroPageAllocFailed INTEGER NOT NULL, ThpSwpout INTEGER NOT NULL, ThpSwpoutFallback INTEGER NOT NULL, SessionId INTEGER NOT NULL, CONSTRAINT KFSession FOREIGN KEY(SessionId) REFERENCES tkmSessions(Id) ON DELETE CASCADE);\
 CREATE TABLE IF NOT EXISTS tkmProcAcct (Id INTEGER PRIMARY KEY, SystemTime INTEGER NOT NULL, MonotonicTime INTEGER NOT NULL, ReceiveTime INTEGER NOT NULL, AcComm TEXT NOT NULL, AcUid INTEGER NOT NULL, AcGid INTEGER NOT NULL, AcPid INTEGER NOT NULL, AcPPid INTEGER NOT NULL, AcUTime INTEGER NOT NULL, AcSTime INTEGER NOT NULL, CpuCount INTEGER NOT NULL, CpuRunRealTotal INTEGER NOT NULL, CpuRunVirtualTotal INTEGER NOT NULL, CpuDelayTotal INTEGER NOT NULL, CpuDelayAverage INTEGER NOT NULL, CoreMem INTEGER NOT NULL, VirtMem INTEGER NOT NULL, HiwaterRss INTEGER NOT NULL, HiwaterVm INTEGER NOT NULL, Nvcsw INTEGER NOT NULL, Nivcsw INTEGER NOT NULL, SwapinCount INTEGER NOT NULL, SwapinDelayTotal INTEGER NOT NULL, SwapinDelayAverage INTEGER NOT NULL, BlkIOCount INTEGER NOT NULL, BlkIODelayTotal INTEGER NOT NULL, BlkIODelayAverage INTEGER NOT NULL, IOStorageReadBytes INTEGER NOT NULL, IOStorageWriteBytes INTEGER NOT NULL, IOReadChar INTEGER NOT NULL, IOWriteChar INTEGER NOT NULL, IOReadSyscalls INTEGER NOT NULL, IOWriteSyscalls INTEGER NOT NULL, FreePagesCount INTEGER NOT NULL, FreePagesDelayTotal INTEGER NOT NULL, FreePagesDelayAverage INTEGER NOT NULL, ThrashingCount INTEGER NOT NULL, ThrashingDelayTotal INTEGER NOT NULL, ThrashingDelayAverage INTEGER NOT NULL, SessionId INTEGER NOT NULL, CONSTRAINT KFSession FOREIGN KEY(SessionId) REFERENCES tkmSessions(Id) ON DELETE CASCADE);\
-CREATE TABLE IF NOT EXISTS tkmProcInfo (Id INTEGER PRIMARY KEY, SystemTime INTEGER NOT NULL, MonotonicTime INTEGER NOT NULL, ReceiveTime INTEGER NOT NULL, Comm TEXT NOT NULL, PID INTEGER NOT NULL, PPID INTEGER NOT NULL, ContextId TEXT NOT NULL, ContextName TEXT NOT NULL, CpuTime INTEGER NOT NULL, CpuPercent INTEGER NOT NULL, MemRSS INTEGER NOT NULL, MemPSS INTEGER NOT NULL, FDCount INTEGER NOT NULL, SessionId INTEGER NOT NULL, CONSTRAINT KFSession FOREIGN KEY(SessionId) REFERENCES tkmSessions(Id) ON DELETE CASCADE);\
+CREATE TABLE IF NOT EXISTS tkmProcInfo (Id INTEGER PRIMARY KEY, SystemTime INTEGER NOT NULL, MonotonicTime INTEGER NOT NULL, ReceiveTime INTEGER NOT NULL, Comm TEXT NOT NULL, PID INTEGER NOT NULL, PPID INTEGER NOT NULL, CPID INTEGER NOT NULL, ContextId TEXT NOT NULL, ContextName TEXT NOT NULL, CpuTime INTEGER NOT NULL, CpuPercent INTEGER NOT NULL, MemRSS INTEGER NOT NULL, MemPSS INTEGER NOT NULL, FDCount INTEGER NOT NULL, SessionId INTEGER NOT NULL, CONSTRAINT KFSession FOREIGN KEY(SessionId) REFERENCES tkmSessions(Id) ON DELETE CASCADE);\
 CREATE TABLE IF NOT EXISTS tkmContextInfo (Id INTEGER PRIMARY KEY, SystemTime INTEGER NOT NULL, MonotonicTime INTEGER NOT NULL, ReceiveTime INTEGER NOT NULL, ContextId TEXT NOT NULL, ContextName TEXT NOT NULL, TotalCpuTime INTEGER NOT NULL, TotalCpuPercent INTEGER NOT NULL, TotalMemRSS INTEGER NOT NULL, TotalMemPSS INTEGER NOT NULL, TotalFDCount INTEGER NOT NULL, SessionId INTEGER NOT NULL, CONSTRAINT KFSession FOREIGN KEY(SessionId) REFERENCES tkmSessions(Id) ON DELETE CASCADE);\
 CREATE TABLE IF NOT EXISTS tkmSysProcBuddyInfo (Id INTEGER PRIMARY KEY, SystemTime INTEGER NOT NULL, MonotonicTime INTEGER NOT NULL, ReceiveTime INTEGER NOT NULL, Name TEXT NOT NULL, Zone TEXT NOT NULL, Data TEXT NOT NULL, SessionId INTEGER NOT NULL, CONSTRAINT KFSession FOREIGN KEY(SessionId) REFERENCES tkmSessions(Id) ON DELETE CASCADE);\
 CREATE TABLE IF NOT EXISTS tkmSysProcWireless (Id INTEGER PRIMARY KEY, SystemTime INTEGER NOT NULL, MonotonicTime INTEGER NOT NULL, ReceiveTime INTEGER NOT NULL, Name TEXT NOT NULL, Status TEXT NOT NULL, QualityLink INTEGER NOT NULL, QualityLevel INTEGER NOT NULL, QualityNoise INTEGER NOT NULL, DiscardedNWId INTEGER NOT NULL, DiscardedCrypt INTEGER NOT NULL, DiscardedFrag INTEGER NOT NULL, DiscardedRetry INTEGER NOT NULL, DiscardedMisc INTEGER NOT NULL, MissedBeacon INTEGER NOT NULL, SessionId INTEGER NOT NULL, CONSTRAINT KFSession FOREIGN KEY(SessionId) REFERENCES tkmSessions(Id) ON DELETE CASCADE);\
-CREATE TABLE IF NOT EXISTS tkmLogs (Id INTEGER PRIMARY KEY, SystemTime INTEGER NOT NULL, MonotonicTime INTEGER NOT NULL, ReceiveTime INTEGER NOT NULL, AppName TEXT NOT NULL, PID INTEGER NOT NULL, ContextId TEXT NOT NULL, Priority INTEGER NOT NULL, Message TEXT NOT NULL, SessionId INTEGER NOT NULL, CONSTRAINT KFSession FOREIGN KEY(SessionId) REFERENCES tkmSessions(Id) ON DELETE CASCADE);";
+CREATE TABLE IF NOT EXISTS tkmLogs (Id INTEGER PRIMARY KEY, SystemTime INTEGER NOT NULL, MonotonicTime INTEGER NOT NULL, ReceiveTime INTEGER NOT NULL, AppName TEXT NOT NULL, PID INTEGER NOT NULL, CPID INTEGER NOT NULL, ContextId TEXT NOT NULL, Priority INTEGER NOT NULL, Message TEXT NOT NULL, SessionId INTEGER NOT NULL, CONSTRAINT KFSession FOREIGN KEY(SessionId) REFERENCES tkmSessions(Id) ON DELETE CASCADE);";
 
 /// Data columns of each table, between the three time columns and SessionId.
 ///
@@ -266,9 +267,11 @@ pub mod cols {
         "FreePagesDelayTotal", "FreePagesDelayAverage", "ThrashingCount", "ThrashingDelayTotal",
         "ThrashingDelayAverage",
     ];
-    /// `tkmProcInfo` columns.
+    /// `tkmProcInfo` columns: the `monitor::ProcInfoEntry` fields. `CPID`
+    /// holds `nstgid` (LibTaskMonitor v1.4.0), the process id in the
+    /// process's own pid namespace, as `CPID` does in `tkmLogs`.
     pub const PROC_INFO: &[&str] = &[
-        "Comm", "PID", "PPID", "ContextId", "ContextName", "CpuTime", "CpuPercent", "MemRSS",
+        "Comm", "PID", "PPID", "CPID", "ContextId", "ContextName", "CpuTime", "CpuPercent", "MemRSS",
         "MemPSS", "FDCount",
     ];
     /// `tkmContextInfo` columns.
@@ -283,13 +286,15 @@ pub mod cols {
         "Name", "Status", "QualityLink", "QualityLevel", "QualityNoise", "DiscardedNWId",
         "DiscardedCrypt", "DiscardedFrag", "DiscardedRetry", "DiscardedMisc", "MissedBeacon",
     ];
-    /// `tkmLogs` columns: the `logger::LogEntry` fields. The entry's own
+    /// `tkmLogs` columns: the `logger::LogEntry` fields. `PID` is the
+    /// process id in the root pid namespace, `CPID` (LibTaskMonitor v1.3.0)
+    /// the same process as the logger saw it in its own pid namespace. The entry's own
     /// `system_time_sec` and `monotonic_time_sec` are stored in the
     /// `SystemTime` and `MonotonicTime` columns; `Priority` is the
     /// `LogEntry.Priority` value (0 fatal, 1 error, 2 warn, 3 notice, 4 info,
     /// 5 debug, 6 verbose), so `Priority <= 2` selects warnings and worse;
     /// `ContextId` is text, as in `tkmProcInfo`, because it is a `uint64`.
-    pub const LOGS: &[&str] = &["AppName", "PID", "ContextId", "Priority", "Message"];
+    pub const LOGS: &[&str] = &["AppName", "PID", "CPID", "ContextId", "Priority", "Message"];
 }
 
 /// A data table of the schema, one per TaskMonitor data source.
@@ -430,7 +435,7 @@ pub fn rows_of(p: &Payload) -> (Table, Vec<Vec<Value>>) {
             Table::Logs,
             l.entry
                 .iter()
-                .map(|e| vec![t(&e.app_name), i(e.pid), t(&e.cid.to_string()), i(e.prio), t(&e.message)])
+                .map(|e| vec![t(&e.app_name), i(e.pid), i(e.cpid), t(&e.cid.to_string()), i(e.prio), t(&e.message)])
                 .collect(),
         ),
         Payload::ProcEvent(e) => (
@@ -522,7 +527,7 @@ pub fn rows_of(p: &Payload) -> (Table, Vec<Vec<Value>>) {
                 .iter()
                 .map(|e| {
                     vec![
-                        t(&e.comm), i(e.pid), i(e.ppid), t(&e.ctx_id.to_string()), t(&e.ctx_name),
+                        t(&e.comm), i(e.pid), i(e.ppid), i(e.nstgid), t(&e.ctx_id.to_string()), t(&e.ctx_name),
                         i(e.cpu_time), i(e.cpu_percent), i(e.mem_rss), i(e.mem_pss), i(e.fd_count),
                     ]
                 })
@@ -754,8 +759,19 @@ pub fn open_rw(path: &Path) -> rusqlite::Result<Connection> {
     conn.busy_timeout(Duration::from_secs(5))?;
     conn.execute_batch("PRAGMA foreign_keys = ON;")?;
     conn.execute_batch(CREATE_TABLES)?;
+    for (table, column) in ADDED_COLUMNS {
+        if !existing_columns(&conn, table)?.contains(*column) {
+            conn.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {column} INTEGER NOT NULL DEFAULT 0;"))?;
+        }
+    }
     Ok(conn)
 }
+
+/// Integer columns added after TkmViewer 2.0.0-alpha.2 / TkmReader
+/// 2.0.0-beta created their first tables, as (table, column). [`open_rw`]
+/// adds a missing one to an existing table, old rows getting 0: `tkmLogs.CPID` (LibTaskMonitor v1.3.0) and
+/// `tkmProcInfo.CPID` (`nstgid`, v1.4.0).
+pub(crate) const ADDED_COLUMNS: &[(&str, &str)] = &[("tkmLogs", "CPID"), ("tkmProcInfo", "CPID")];
 
 /// Every table of the schema, children before `tkmSessions` and `tkmDevices`.
 fn all_table_names() -> Vec<&'static str> {
@@ -1271,9 +1287,10 @@ impl Grouper {
             let entry = logger::LogEntry {
                 app_name: v.s(0),
                 pid: v.u32(1),
-                cid: v.u(2),
-                prio: v.i32(3),
-                message: v.s(4),
+                cpid: v.u32(2),
+                cid: v.u(3),
+                prio: v.i32(4),
+                message: v.s(5),
                 system_time_sec: times.system,
                 monotonic_time_sec: times.monotonic,
             };
@@ -1416,13 +1433,14 @@ fn push_list_row(p: &mut Payload, v: &RowVals) {
             comm: v.s(0),
             pid: v.u32(1),
             ppid: v.u32(2),
-            ctx_id: v.u(3),
-            ctx_name: v.s(4),
-            cpu_time: v.u(5),
-            cpu_percent: v.u32(6),
-            mem_rss: v.u(7),
-            mem_pss: v.u(8),
-            fd_count: v.u32(9),
+            nstgid: v.u32(3),
+            ctx_id: v.u(4),
+            ctx_name: v.s(5),
+            cpu_time: v.u(6),
+            cpu_percent: v.u32(7),
+            mem_rss: v.u(8),
+            mem_pss: v.u(9),
+            fd_count: v.u32(10),
         }),
         Payload::ContextInfo(c) => c.entry.push(monitor::ContextInfoEntry {
             ctx_id: v.u(0),
@@ -1657,7 +1675,7 @@ mod tests {
                 times,
                 payload: Payload::ProcInfo(monitor::ProcInfo {
                     entry: vec![
-                        monitor::ProcInfoEntry { comm: "it's".into(), pid: 1, ctx_id: u64::MAX, ..Default::default() },
+                        monitor::ProcInfoEntry { comm: "it's".into(), pid: 1, nstgid: 3, ctx_id: u64::MAX, ..Default::default() },
                         monitor::ProcInfoEntry { comm: "b".into(), pid: 2, ..Default::default() },
                     ],
                 }),
@@ -1702,6 +1720,7 @@ mod tests {
         assert_eq!(pi.entry.len(), 2);
         assert_eq!(pi.entry[0].comm, "it's");
         assert_eq!(pi.entry[0].ctx_id, u64::MAX);
+        assert_eq!(pi.entry[0].nstgid, 3);
         assert_eq!(got[0].times, Times { system: 10, monotonic: 20, receive: 30 });
         let psi = got.iter().find_map(|s| match &s.payload {
             Payload::SysProcPressure(p) => p.io_full,
@@ -1752,7 +1771,7 @@ mod tests {
                 times: Times { system: 100, monotonic: 50, receive: 101 },
                 payload: Payload::LogPackage(logger::LogPackage {
                     entry: vec![
-                        logger::LogEntry { app_name: "app".into(), pid: 9, cid: u64::MAX, prio: 1, message: "it's broken".into(), system_time_sec: 98, monotonic_time_sec: 48 },
+                        logger::LogEntry { app_name: "app".into(), pid: 9, cpid: 3, cid: u64::MAX, prio: 1, message: "it's broken".into(), system_time_sec: 98, monotonic_time_sec: 48 },
                         logger::LogEntry { app_name: "b".into(), prio: 4, message: "ok".into(), system_time_sec: 99, monotonic_time_sec: 49, ..Default::default() },
                     ],
                 }),
@@ -1774,7 +1793,7 @@ mod tests {
         assert_eq!(logs.len(), 2);
         assert_eq!(logs[0].0, Times { system: 98, monotonic: 48, receive: 101 });
         let e = &logs[0].1;
-        assert_eq!((e.app_name.as_str(), e.pid, e.cid, e.prio, e.message.as_str()), ("app", 9, u64::MAX, 1, "it's broken"));
+        assert_eq!((e.app_name.as_str(), e.pid, e.cpid, e.cid, e.prio, e.message.as_str()), ("app", 9, 3, u64::MAX, 1, "it's broken"));
         assert_eq!((e.system_time_sec, e.monotonic_time_sec), (98, 48));
         assert_eq!(logs[1].1.message, "ok");
         reinit(&db).unwrap();
@@ -1791,6 +1810,26 @@ mod tests {
             c.execute("INSERT INTO tkmDevices (Hash,Name,Address,Port) VALUES ('d','d','a',1)", []).unwrap();
         }
         logs_and_reinit(DbTarget::Sqlite(path.clone()), "logs");
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn tables_without_cpid_are_migrated() {
+        let path = tmp("cpid");
+        {
+            let c = Connection::open(&path).unwrap();
+            c.execute_batch(&CREATE_TABLES.replace(" CPID INTEGER NOT NULL,", "")).unwrap();
+            for (table, column) in ADDED_COLUMNS {
+                assert!(!existing_columns(&c, table).unwrap().contains(*column));
+            }
+        }
+        let c = open_rw(&path).unwrap();
+        for (table, column) in ADDED_COLUMNS {
+            assert!(existing_columns(&c, table).unwrap().contains(*column), "{table}.{column}");
+        }
+        drop(c);
+        // Opening again leaves it alone.
+        open_rw(&path).unwrap();
         let _ = std::fs::remove_file(&path);
     }
 

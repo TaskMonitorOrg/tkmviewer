@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Vendored from LibTaskMonitor 1.2.0 (https://gitlab.com/taskmonitor/libtaskmonitor).
+// Vendored from LibTaskMonitor 1.4.0 (https://gitlab.com/taskmonitor/libtaskmonitor).
 
 syntax = "proto3";
 
