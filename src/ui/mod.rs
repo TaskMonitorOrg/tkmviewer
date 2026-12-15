@@ -443,7 +443,7 @@ const LIVE_KEEP_SECS: u64 = 3600;
 const LOG_PICK_SLACK_SECS: f64 = 5.0;
 
 /// Width of the saved-session picker at the right of the session strip.
-const PICKER_W: f32 = 260.0;
+const PICKER_W: f32 = 295.0;
 
 impl TkmApp {
     /// Creates the app: sets up fonts and themes, restores [`Settings`],
