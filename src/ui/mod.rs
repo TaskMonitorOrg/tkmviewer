@@ -1051,9 +1051,16 @@ impl TkmApp {
                     },
                 );
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if saved.is_some() {
+                    // Shown (disabled) whenever the picker is, so the picker
+                    // keeps its place when a session is opened or closed.
+                    if saved.is_some() || !connected {
                         let tip = if to_live { "Back to the live session" } else { "Close the saved session" };
-                        if widgets::leave_saved_button(ui, to_live).on_hover_text(tip).clicked() {
+                        let resp = ui
+                            .add_enabled_ui(saved.is_some(), |ui| widgets::leave_saved_button(ui, to_live))
+                            .inner
+                            .on_hover_text(tip)
+                            .on_disabled_hover_text("No saved session is open");
+                        if resp.clicked() {
                             back_to_live = true;
                         }
                     }
