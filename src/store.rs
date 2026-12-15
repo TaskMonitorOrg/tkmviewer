@@ -21,8 +21,9 @@
 //! `MonotonicTime`, `ReceiveTime`), the data columns listed in [`cols`] and
 //! the owning `SessionId`. List payloads (process list, per-core CPU, disks,
 //! ...) are stored one row per list entry with the same timestamps.
-//! `tkmLogs` (LibTaskMonitor v1.2.0, `CPID` since v1.3.0) holds one row per log entry, with the
-//! `LogEntry` fields and the entry's own device times (see [`cols::LOGS`]);
+//! `tkmLogs` (LibTaskMonitor v1.2.0, `CPID` since v1.3.0, microseconds since
+//! v1.4.1) holds one row per log entry, with the `LogEntry` fields and the
+//! entry's own device times (see [`cols::LOGS`]);
 //! [`reinit`] drops and recreates every table.
 //!
 //! # See also
@@ -199,7 +200,8 @@ impl DbTarget {
 
 /// `CREATE TABLE` statements, verbatim from TkmReader's Query::createTables
 /// (SQLite3), plus `tkmLogs` for the LibTaskMonitor log entries (v1.2.0,
-/// `CPID` since v1.3.0); `tkmProcInfo.CPID` (`nstgid`) since v1.4.0.
+/// `CPID` since v1.3.0, `SystemTimeUsec` and `MonotonicTimeUsec` since
+/// v1.4.1); `tkmProcInfo.CPID` (`nstgid`) since v1.4.0.
 pub const CREATE_TABLES: &str = "\
 CREATE TABLE IF NOT EXISTS tkmDevices (Id INTEGER PRIMARY KEY, Hash TEXT NOT NULL, Name TEXT NOT NULL, Address TEXT NOT NULL, Port INTEGER NOT NULL);\
 CREATE TABLE IF NOT EXISTS tkmSessions (Id INTEGER PRIMARY KEY, Name TEXT NOT NULL, Hash TEXT NOT NULL, CoreCount INTEGER NOT NULL, StartTimestamp INTEGER NOT NULL, EndTimestamp INTEGER NOT NULL, Device INTEGER NOT NULL, CONSTRAINT KFDevice FOREIGN KEY(Device) REFERENCES tkmDevices(Id) ON DELETE CASCADE);\
@@ -214,7 +216,7 @@ CREATE TABLE IF NOT EXISTS tkmProcInfo (Id INTEGER PRIMARY KEY, SystemTime INTEG
 CREATE TABLE IF NOT EXISTS tkmContextInfo (Id INTEGER PRIMARY KEY, SystemTime INTEGER NOT NULL, MonotonicTime INTEGER NOT NULL, ReceiveTime INTEGER NOT NULL, ContextId TEXT NOT NULL, ContextName TEXT NOT NULL, TotalCpuTime INTEGER NOT NULL, TotalCpuPercent INTEGER NOT NULL, TotalMemRSS INTEGER NOT NULL, TotalMemPSS INTEGER NOT NULL, TotalFDCount INTEGER NOT NULL, SessionId INTEGER NOT NULL, CONSTRAINT KFSession FOREIGN KEY(SessionId) REFERENCES tkmSessions(Id) ON DELETE CASCADE);\
 CREATE TABLE IF NOT EXISTS tkmSysProcBuddyInfo (Id INTEGER PRIMARY KEY, SystemTime INTEGER NOT NULL, MonotonicTime INTEGER NOT NULL, ReceiveTime INTEGER NOT NULL, Name TEXT NOT NULL, Zone TEXT NOT NULL, Data TEXT NOT NULL, SessionId INTEGER NOT NULL, CONSTRAINT KFSession FOREIGN KEY(SessionId) REFERENCES tkmSessions(Id) ON DELETE CASCADE);\
 CREATE TABLE IF NOT EXISTS tkmSysProcWireless (Id INTEGER PRIMARY KEY, SystemTime INTEGER NOT NULL, MonotonicTime INTEGER NOT NULL, ReceiveTime INTEGER NOT NULL, Name TEXT NOT NULL, Status TEXT NOT NULL, QualityLink INTEGER NOT NULL, QualityLevel INTEGER NOT NULL, QualityNoise INTEGER NOT NULL, DiscardedNWId INTEGER NOT NULL, DiscardedCrypt INTEGER NOT NULL, DiscardedFrag INTEGER NOT NULL, DiscardedRetry INTEGER NOT NULL, DiscardedMisc INTEGER NOT NULL, MissedBeacon INTEGER NOT NULL, SessionId INTEGER NOT NULL, CONSTRAINT KFSession FOREIGN KEY(SessionId) REFERENCES tkmSessions(Id) ON DELETE CASCADE);\
-CREATE TABLE IF NOT EXISTS tkmLogs (Id INTEGER PRIMARY KEY, SystemTime INTEGER NOT NULL, MonotonicTime INTEGER NOT NULL, ReceiveTime INTEGER NOT NULL, AppName TEXT NOT NULL, PID INTEGER NOT NULL, CPID INTEGER NOT NULL, ContextId TEXT NOT NULL, Priority INTEGER NOT NULL, Message TEXT NOT NULL, SessionId INTEGER NOT NULL, CONSTRAINT KFSession FOREIGN KEY(SessionId) REFERENCES tkmSessions(Id) ON DELETE CASCADE);";
+CREATE TABLE IF NOT EXISTS tkmLogs (Id INTEGER PRIMARY KEY, SystemTime INTEGER NOT NULL, MonotonicTime INTEGER NOT NULL, ReceiveTime INTEGER NOT NULL, AppName TEXT NOT NULL, PID INTEGER NOT NULL, CPID INTEGER NOT NULL, ContextId TEXT NOT NULL, Priority INTEGER NOT NULL, Message TEXT NOT NULL, SystemTimeUsec INTEGER NOT NULL, MonotonicTimeUsec INTEGER NOT NULL, SessionId INTEGER NOT NULL, CONSTRAINT KFSession FOREIGN KEY(SessionId) REFERENCES tkmSessions(Id) ON DELETE CASCADE);";
 
 /// Data columns of each table, between the three time columns and SessionId.
 ///
@@ -290,11 +292,14 @@ pub mod cols {
     /// process id in the root pid namespace, `CPID` (LibTaskMonitor v1.3.0)
     /// the same process as the logger saw it in its own pid namespace. The entry's own
     /// `system_time_sec` and `monotonic_time_sec` are stored in the
-    /// `SystemTime` and `MonotonicTime` columns; `Priority` is the
+    /// `SystemTime` and `MonotonicTime` columns, and their microsecond parts
+    /// `system_time_usec` and `monotonic_time_usec` (LibTaskMonitor v1.4.1)
+    /// in `SystemTimeUsec` and `MonotonicTimeUsec`; `Priority` is the
     /// `LogEntry.Priority` value (0 fatal, 1 error, 2 warn, 3 notice, 4 info,
     /// 5 debug, 6 verbose), so `Priority <= 2` selects warnings and worse;
     /// `ContextId` is text, as in `tkmProcInfo`, because it is a `uint64`.
-    pub const LOGS: &[&str] = &["AppName", "PID", "CPID", "ContextId", "Priority", "Message"];
+    pub const LOGS: &[&str] =
+        &["AppName", "PID", "CPID", "ContextId", "Priority", "Message", "SystemTimeUsec", "MonotonicTimeUsec"];
 }
 
 /// A data table of the schema, one per TaskMonitor data source.
@@ -435,7 +440,12 @@ pub fn rows_of(p: &Payload) -> (Table, Vec<Vec<Value>>) {
             Table::Logs,
             l.entry
                 .iter()
-                .map(|e| vec![t(&e.app_name), i(e.pid), i(e.cpid), t(&e.cid.to_string()), i(e.prio), t(&e.message)])
+                .map(|e| {
+                    vec![
+                        t(&e.app_name), i(e.pid), i(e.cpid), t(&e.cid.to_string()), i(e.prio), t(&e.message),
+                        i(e.system_time_usec), i(e.monotonic_time_usec),
+                    ]
+                })
                 .collect(),
         ),
         Payload::ProcEvent(e) => (
@@ -769,9 +779,15 @@ pub fn open_rw(path: &Path) -> rusqlite::Result<Connection> {
 
 /// Integer columns added after TkmViewer 2.0.0-alpha.2 / TkmReader
 /// 2.0.0-beta created their first tables, as (table, column). [`open_rw`]
-/// adds a missing one to an existing table, old rows getting 0: `tkmLogs.CPID` (LibTaskMonitor v1.3.0) and
-/// `tkmProcInfo.CPID` (`nstgid`, v1.4.0).
-pub(crate) const ADDED_COLUMNS: &[(&str, &str)] = &[("tkmLogs", "CPID"), ("tkmProcInfo", "CPID")];
+/// adds a missing one to an existing table, old rows getting 0: `tkmLogs.CPID` (LibTaskMonitor v1.3.0),
+/// `tkmProcInfo.CPID` (`nstgid`, v1.4.0), `tkmLogs.SystemTimeUsec` and
+/// `tkmLogs.MonotonicTimeUsec` (v1.4.1).
+pub(crate) const ADDED_COLUMNS: &[(&str, &str)] = &[
+    ("tkmLogs", "CPID"),
+    ("tkmProcInfo", "CPID"),
+    ("tkmLogs", "SystemTimeUsec"),
+    ("tkmLogs", "MonotonicTimeUsec"),
+];
 
 /// Every table of the schema, children before `tkmSessions` and `tkmDevices`.
 fn all_table_names() -> Vec<&'static str> {
@@ -1292,7 +1308,9 @@ impl Grouper {
                 prio: v.i32(4),
                 message: v.s(5),
                 system_time_sec: times.system,
+                system_time_usec: v.u32(6),
                 monotonic_time_sec: times.monotonic,
+                monotonic_time_usec: v.u32(7),
             };
             f(Sample { times, payload: Payload::LogPackage(logger::LogPackage { entry: vec![entry] }) });
             return;
@@ -1771,7 +1789,7 @@ mod tests {
                 times: Times { system: 100, monotonic: 50, receive: 101 },
                 payload: Payload::LogPackage(logger::LogPackage {
                     entry: vec![
-                        logger::LogEntry { app_name: "app".into(), pid: 9, cpid: 3, cid: u64::MAX, prio: 1, message: "it's broken".into(), system_time_sec: 98, monotonic_time_sec: 48 },
+                        logger::LogEntry { app_name: "app".into(), pid: 9, cpid: 3, cid: u64::MAX, prio: 1, message: "it's broken".into(), system_time_sec: 98, system_time_usec: 999_999, monotonic_time_sec: 48, monotonic_time_usec: 7 },
                         logger::LogEntry { app_name: "b".into(), prio: 4, message: "ok".into(), system_time_sec: 99, monotonic_time_sec: 49, ..Default::default() },
                     ],
                 }),
@@ -1794,7 +1812,7 @@ mod tests {
         assert_eq!(logs[0].0, Times { system: 98, monotonic: 48, receive: 101 });
         let e = &logs[0].1;
         assert_eq!((e.app_name.as_str(), e.pid, e.cpid, e.cid, e.prio, e.message.as_str()), ("app", 9, 3, u64::MAX, 1, "it's broken"));
-        assert_eq!((e.system_time_sec, e.monotonic_time_sec), (98, 48));
+        assert_eq!((e.system_time_sec, e.system_time_usec, e.monotonic_time_sec, e.monotonic_time_usec), (98, 999_999, 48, 7));
         assert_eq!(logs[1].1.message, "ok");
         reinit(&db).unwrap();
         assert!(list_sessions(&db).unwrap().is_empty());
@@ -1814,11 +1832,15 @@ mod tests {
     }
 
     #[test]
-    fn tables_without_cpid_are_migrated() {
+    fn tables_without_added_columns_are_migrated() {
         let path = tmp("cpid");
         {
             let c = Connection::open(&path).unwrap();
-            c.execute_batch(&CREATE_TABLES.replace(" CPID INTEGER NOT NULL,", "")).unwrap();
+            let mut old = CREATE_TABLES.to_string();
+            for (_, column) in ADDED_COLUMNS {
+                old = old.replace(&format!(" {column} INTEGER NOT NULL,"), "");
+            }
+            c.execute_batch(&old).unwrap();
             for (table, column) in ADDED_COLUMNS {
                 assert!(!existing_columns(&c, table).unwrap().contains(*column));
             }

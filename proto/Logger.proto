@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Vendored from LibTaskMonitor 1.4.0 (https://gitlab.com/taskmonitor/libtaskmonitor).
+// Vendored from LibTaskMonitor 1.4.1 (https://gitlab.com/taskmonitor/libtaskmonitor).
 
 syntax = "proto3";
 
@@ -36,7 +36,9 @@ message LogEntry {
     string message = 6;
 
     uint64 system_time_sec = 7;
-    uint64 monotonic_time_sec = 8;
+    uint32 system_time_usec = 8;
+    uint64 monotonic_time_sec = 9;
+    uint32 monotonic_time_usec = 10;
 }
 
 message LogPackage {

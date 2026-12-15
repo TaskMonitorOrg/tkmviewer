@@ -220,9 +220,11 @@ impl Sim {
                 if n == 0 {
                     return Vec::new();
                 }
-                let (sys, mono) = (now(), self.mono());
                 let entry = (0..n)
                     .map(|_| {
+                        // Each entry has its own time, to the microsecond.
+                        let sys = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+                        let mono = self.boot.elapsed();
                         let p = &self.procs[self.rng.next() as usize % self.procs.len()];
                         let (pid, comm, ctx) = (p.pid, p.comm.clone(), CONTEXTS[p.ctx].1);
                         let prio = match self.rng.range(0, 99) {
@@ -243,8 +245,10 @@ impl Sim {
                             cid: ctx,
                             prio: prio as i32,
                             message,
-                            system_time_sec: sys,
-                            monotonic_time_sec: mono,
+                            system_time_sec: sys.as_secs(),
+                            system_time_usec: sys.subsec_micros(),
+                            monotonic_time_sec: mono.as_secs(),
+                            monotonic_time_usec: mono.subsec_micros(),
                         }
                     })
                     .collect();

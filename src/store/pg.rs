@@ -385,7 +385,7 @@ mod tests {
         assert!(sql.contains("CoreCount BIGINT NOT NULL, StartTimestamp BIGINT NOT NULL, EndTimestamp BIGINT NOT NULL, Device INTEGER NOT NULL,"));
         assert!(sql.contains("ReceiveTime BIGINT NOT NULL, Major INTEGER NOT NULL, Minor INTEGER NOT NULL, Name TEXT NOT NULL, ReadsCompleted BIGINT NOT NULL"));
         assert!(sql.contains("CPUSomeAvg10 REAL NOT NULL"));
-        assert!(sql.contains("CREATE TABLE IF NOT EXISTS tkmLogs (Id SERIAL PRIMARY KEY, SystemTime BIGINT NOT NULL, MonotonicTime BIGINT NOT NULL, ReceiveTime BIGINT NOT NULL, AppName TEXT NOT NULL, PID BIGINT NOT NULL, CPID BIGINT NOT NULL, ContextId TEXT NOT NULL, Priority BIGINT NOT NULL, Message TEXT NOT NULL, SessionId INTEGER NOT NULL,"));
+        assert!(sql.contains("CREATE TABLE IF NOT EXISTS tkmLogs (Id SERIAL PRIMARY KEY, SystemTime BIGINT NOT NULL, MonotonicTime BIGINT NOT NULL, ReceiveTime BIGINT NOT NULL, AppName TEXT NOT NULL, PID BIGINT NOT NULL, CPID BIGINT NOT NULL, ContextId TEXT NOT NULL, Priority BIGINT NOT NULL, Message TEXT NOT NULL, SystemTimeUsec BIGINT NOT NULL, MonotonicTimeUsec BIGINT NOT NULL, SessionId INTEGER NOT NULL,"));
         assert_eq!(sql.matches("SERIAL PRIMARY KEY").count(), 14);
         assert_eq!(sql.matches("SessionId INTEGER NOT NULL").count(), 12);
     }

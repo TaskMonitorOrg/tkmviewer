@@ -1,10 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Logs tab: the log entries TaskMonitor forwards from the device's system
-//! logger (LibTaskMonitor v1.2.0 `LogPackage`s, `cpid` since v1.3.0).
+//! logger (LibTaskMonitor v1.2.0 `LogPackage`s, `cpid` since v1.3.0,
+//! microsecond times since v1.4.1).
 //!
 //! - Filters: lowest severity shown, and text in the message, plain or as a
 //!   regular expression.
+//! - The Time column is on the charts' clock, suffixed with the entry's
+//!   microseconds on that clock (`system_time_usec` or
+//!   `monotonic_time_usec`, LibTaskMonitor v1.4.1): `HH:MM:SS.uuuuuu` or
+//!   `S.uuuuuu`. Receive time has no microseconds and shows whole seconds.
 //! - PID is the process id in the root pid namespace, CPID (LibTaskMonitor
 //!   v1.3.0) the same process as the logger saw it in its own namespace.
 //! - The Context column shows the context *name*: the entry's `cid` looked up
@@ -313,6 +318,18 @@ fn refilter(logs: &Logs, st: &mut State) {
     st.key = Some(key);
 }
 
+/// Time of a log row on clock `src`, followed by the entry's microseconds
+/// on that clock (`.uuuuuu`, LibTaskMonitor v1.4.1); receive time, which has
+/// none, stays in whole seconds.
+fn row_time(r: &LogRow, src: TimeSource) -> String {
+    let secs = w::fmt_axis_time(src, r.times.get(src) as f64);
+    match src {
+        TimeSource::System => format!("{secs}.{:06}", r.entry.system_time_usec),
+        TimeSource::Monotonic => format!("{secs}.{:06}", r.entry.monotonic_time_usec),
+        TimeSource::Receive => secs,
+    }
+}
+
 /// The log table.
 ///
 /// # Arguments
@@ -333,7 +350,7 @@ fn table(ui: &mut Ui, logs: &Logs, st: &mut State, src: TimeSource, scroll: Opti
         .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
         .auto_shrink([false, false])
         .stick_to_bottom(stick)
-        .column(Column::initial(76.0).at_least(60.0))
+        .column(Column::initial(124.0).at_least(60.0))
         .column(Column::initial(64.0).at_least(50.0))
         .column(Column::initial(130.0).at_least(60.0).clip(true))
         .column(Column::initial(64.0).at_least(40.0))
@@ -383,7 +400,7 @@ fn table(ui: &mut Ui, logs: &Logs, st: &mut State, src: TimeSource, scroll: Opti
             };
             row.col(|ui| {
                 cell_bg(ui);
-                ui.label(fg(RichText::new(w::fmt_axis_time(src, r.times.get(src) as f64)).monospace(), true));
+                ui.label(fg(RichText::new(row_time(r, src)).monospace(), true));
             });
             row.col(|ui| {
                 cell_bg(ui);
@@ -474,6 +491,16 @@ mod tests {
         assert_eq!(filter_rows(&r, Priority::Verbose, &matcher(r"errno=\d+|^retry", true, false)), [2, 3]);
         assert_eq!(filter_rows(&r, Priority::Error, &matcher("^(write|giving)", true, false)), [2, 4]);
         assert!(Matcher::new(&TextFilter { text: "(unclosed".into(), regex: true, case: false }).is_err());
+    }
+
+    #[test]
+    fn time_has_the_microseconds_of_its_clock() {
+        let mut r = row(0, 2000, Priority::Info, "x");
+        r.entry.system_time_usec = 4_512;
+        r.entry.monotonic_time_usec = 999_999;
+        assert!(row_time(&r, TimeSource::System).ends_with(":20.004512"), "{}", row_time(&r, TimeSource::System));
+        assert_eq!(row_time(&r, TimeSource::Monotonic), "1000.999999");
+        assert!(!row_time(&r, TimeSource::Receive).contains('.'));
     }
 
     #[test]

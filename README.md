@@ -10,7 +10,7 @@ PostgreSQL database with the tables TkmCollector writes.
 ## Interface version
 
 TkmViewer uses
-[LibTaskMonitor v1.4.0](https://gitlab.com/taskmonitor/libtaskmonitor/-/tags/v1.4.0)
+[LibTaskMonitor v1.4.1](https://gitlab.com/taskmonitor/libtaskmonitor/-/tags/v1.4.1)
 as its interface. The `Envelope`,
 `Collector`, `Monitor` and `Logger` schemas in `proto/` are vendored unchanged
 from that release, and the About dialog and the session info compare a
@@ -39,6 +39,13 @@ likewise renumbers the fields after it, so process info from an older device
 does not decode. TkmViewer stores it in a `CPID` column of `tkmProcInfo`,
 after `PPID`, and shows it as the CPID column next to PID in the Processes
 tab.
+
+LibTaskMonitor v1.4.1 adds `system_time_usec` and `monotonic_time_usec` to
+`LogEntry`: the microseconds of the entry's `system_time_sec` and
+`monotonic_time_sec`. `monotonic_time_sec` moves to a new field number, so
+the monotonic time of log entries from an older device does not decode.
+TkmViewer stores them in the `SystemTimeUsec` and `MonotonicTimeUsec` columns
+of `tkmLogs` and shows them in the Logs tab's Time column.
 
 ## Features
 
@@ -110,14 +117,19 @@ namespace, since v1.3.0), `ContextId` (the `cid`, as text like in
 `tkmProcInfo`), `Priority` (0 fatal, 1 error, 2 warn, 3 notice, 4 info,
 5 debug, 6 verbose, so `Priority <= 2` selects warnings and worse) and
 `Message`, with the entry's own `system_time_sec` and `monotonic_time_sec` in
-`SystemTime` and `MonotonicTime`. `ReceiveTime` is when the package arrived, as
+`SystemTime` and `MonotonicTime` and their microsecond parts
+(`system_time_usec`, `monotonic_time_usec`, since v1.4.1) in `SystemTimeUsec`
+and `MonotonicTimeUsec`. `ReceiveTime` is when the package arrived, as
 in every other table. Databases from earlier versions get `tkmLogs` added on
-first use, and a `tkmLogs` or `tkmProcInfo` without `CPID` gets the column
-(old rows read 0).
+first use, and a `tkmLogs` or `tkmProcInfo` without `CPID`, and a `tkmLogs`
+without `SystemTimeUsec` or `MonotonicTimeUsec`, gets the column (old rows
+read 0).
 
 **Logs tab** (key 6):
 
-- The table shows time (on the clock chosen for the charts), level, app, PID,
+- The table shows time (on the clock chosen for the charts, to the
+  microsecond: `14:03:07.084512` for the system clock, `14634.209331` for the
+  monotonic one; receive time is in whole seconds), level, app, PID,
   CPID, context and message. Live it keeps the newest 10,000 entries; a saved session
   shows all of them. *Follow* keeps the newest entry in view.
 - *Level* shows one level and everything more severe ("WARN and worse", ...).
@@ -534,7 +546,7 @@ variables.
 
 | Module | Job |
 | --- | --- |
-| `proto` | prost types from the vendored LibTaskMonitor 1.4.0 `.proto` files |
+| `proto` | prost types from the vendored LibTaskMonitor 1.4.1 `.proto` files |
 | `wire` | frame codec (`varint32 N`, body, padding to `N + 8`) and `Any` packing |
 | `client` | TCP session state machine on its own thread |
 | `store` | recorder thread and reader for SQLite (TkmReader schema) and PostgreSQL (TkmCollector schema) |
