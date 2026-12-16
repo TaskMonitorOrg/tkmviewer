@@ -155,6 +155,37 @@ read 0).
   chart scrolls the log table to the entries of that second and selects the
   first one.
 
+## Analysing recordings with an AI agent
+
+`skills/taskmonitor/` is an [Agent Skill](https://agentskills.io) that
+teaches an agent such as [Claude Code](https://code.claude.com) to analyse
+the recorded data: the schema and units, TaskMonitor's log lines (including
+`proc.event[exit]` exit status decoding), and SQL recipes for errors, OOM
+kills, memory and CPU pressure, memory growth and crash loops. Its
+`scripts/tkm_query.py` (Python 3, no packages; `psql` for PostgreSQL) runs
+read-only queries and prints tables, CSV or JSON.
+
+Install it for Claude Code once, for every project:
+
+```sh
+mkdir -p ~/.claude/skills
+ln -s "$PWD/skills/taskmonitor" ~/.claude/skills/taskmonitor
+```
+
+Then point it at the database and ask, for example "why did the device run
+out of memory in the last session?":
+
+```sh
+export TKM_DB=~/Library/Application\ Support/tkmviewer/tkmviewer.db   # TkmViewer's default on macOS
+export TKM_DB=postgresql://viewer@db.example.com/taskmonitor          # or a TkmCollector database
+claude
+```
+
+Without `TKM_DB` the script uses TkmViewer's default SQLite file. For
+PostgreSQL, a role with only `SELECT` rights is the safest; the script also
+opens every transaction read-only. Notes about the target device (board,
+services, known issues) can go in the conversation or in more skill files.
+
 ## Build and run
 
 Needs Rust (edition 2024, via [rustup](https://rustup.rs)). `protoc` comes
