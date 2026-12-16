@@ -24,6 +24,7 @@
 //! - eframe application lifecycle: <https://docs.rs/eframe/latest/eframe/trait.App.html>
 
 mod about;
+mod assistant;
 mod contexts;
 mod headerbar;
 mod io;
@@ -55,7 +56,7 @@ use themes::ColorTheme;
 use timeline::Saved;
 use widgets::{PlotWindow, View, color};
 
-/// Top-level views, in tab order (keys 1 to 6 select them).
+/// Top-level views, in tab order (keys 1 to 7 select them).
 ///
 /// A saved tab that no longer exists (Sessions, now a window) reads back
 /// as [`Tab::Overview`] (see [`de_tab`]).
@@ -73,11 +74,13 @@ pub enum Tab {
     Io,
     /// Log entries the device forwards ([`logs`]).
     Logs,
+    /// Chat with an AI assistant about the recorded sessions ([`assistant`]).
+    Assistant,
 }
 
 impl Tab {
     /// Every tab, in the order shown in the top bar.
-    const ALL: [Tab; 6] = [Tab::Overview, Tab::Processes, Tab::Contexts, Tab::Memory, Tab::Io, Tab::Logs];
+    const ALL: [Tab; 7] = [Tab::Overview, Tab::Processes, Tab::Contexts, Tab::Memory, Tab::Io, Tab::Logs, Tab::Assistant];
 
     /// Text of the tab in the top bar.
     fn label(self) -> &'static str {
@@ -88,9 +91,10 @@ impl Tab {
             Tab::Memory => "Memory",
             Tab::Io => "Disks & Net",
             Tab::Logs => "Logs",
+            Tab::Assistant => "Assistant",
         }
     }
-    /// Keyboard shortcut that selects the tab (digits 1 to 6).
+    /// Keyboard shortcut that selects the tab (digits 1 to 7).
     ///
     /// # See also
     ///
@@ -103,6 +107,7 @@ impl Tab {
             Tab::Memory => egui::Key::Num4,
             Tab::Io => egui::Key::Num5,
             Tab::Logs => egui::Key::Num6,
+            Tab::Assistant => egui::Key::Num7,
         }
     }
 }
@@ -194,6 +199,9 @@ pub struct Settings {
     /// Tab shown at the last exit.
     #[serde(deserialize_with = "de_tab")]
     pub tab: Tab,
+    /// Assistant provider, model and skills (keys and tokens live in the
+    /// OS keychain, see [`crate::assistant::secrets`]).
+    pub assistant: crate::assistant::AssistantSettings,
 }
 
 /// Reads [`Settings::tab`]; a tab that no longer exists, such as the old
@@ -219,6 +227,8 @@ fn de_tab<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Tab, D::Error> {
         Io,
         /// [`Tab::Logs`].
         Logs,
+        /// [`Tab::Assistant`].
+        Assistant,
         /// Any other name.
         #[serde(other)]
         Gone,
@@ -230,6 +240,7 @@ fn de_tab<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Tab, D::Error> {
         Saved::Memory => Tab::Memory,
         Saved::Io => Tab::Io,
         Saved::Logs => Tab::Logs,
+        Saved::Assistant => Tab::Assistant,
     })
 }
 
@@ -251,6 +262,7 @@ impl Default for Settings {
             time_source: TimeSource::Monotonic,
             window_secs: 300,
             tab: Tab::Overview,
+            assistant: Default::default(),
         }
     }
 }
@@ -361,6 +373,8 @@ pub struct ViewState {
     pub sessions: sessions::State,
     /// Logs tab: filters, selection and scroll position.
     pub logs: logs::State,
+    /// Assistant tab: the chat and its settings window.
+    pub assistant: assistant::State,
 }
 
 /// The eframe application.
@@ -418,6 +432,9 @@ pub struct TkmApp {
     /// Screenshot tours: pick this many seconds before the chart's right
     /// edge once data is there (`TKMVIEWER_SNAPSHOT_PICK`).
     tour_pick: Option<f64>,
+    /// A log entry the Assistant asked to jump to, waiting for its session
+    /// (`tkmSessions.Id`) to finish loading.
+    pending_jump: Option<(i64, Times)>,
 }
 
 /// A time picked on a chart and the values at that time.
@@ -498,6 +515,7 @@ impl TkmApp {
             live_samples: VecDeque::new(),
             inspect: None,
             tour_pick: std::env::var("TKMVIEWER_SNAPSHOT_PICK").ok().and_then(|v| v.parse().ok()),
+            pending_jump: None,
         };
         app.vs.sessions.dirty = true;
         // Developer aid for the screenshot tour: force the chart clock.
@@ -689,8 +707,14 @@ impl TkmApp {
                     if let Some(off) = std::env::var("TKMVIEWER_SNAPSHOT_CURSOR").ok().and_then(|v| v.parse::<u64>().ok()) {
                         saved.cursor = (saved.start + off).min(saved.end);
                     }
+                    let id = saved.row.id;
                     self.saved = Some(saved);
                     self.loading = Loading::Idle;
+                    if let Some((want, t)) = self.pending_jump.take()
+                        && want == id
+                    {
+                        self.pick_log(t);
+                    }
                 }
                 Ok(Err(e)) => {
                     self.note(e, true);
@@ -1388,6 +1412,10 @@ impl TkmApp {
             let mut about = false;
             ui.horizontal(|ui| {
                 about = ui.button("About TkmViewer…").clicked();
+                if ui.button("Assistant…").on_hover_text("AI provider, sign-in and skills").clicked() {
+                    self.vs.assistant.show_settings = true;
+                    ui.close();
+                }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui.button("Done").clicked() {
                         ui.close();
@@ -1472,6 +1500,42 @@ impl TkmApp {
         if let Some(row) = open_row {
             self.show_sessions = false;
             self.open_saved(row, ctx);
+        }
+    }
+
+    /// What the Assistant tab needs from the app: the database, its
+    /// sessions, the open session, the chart interval and a picked time.
+    fn assistant_env(&self) -> assistant::Env {
+        let rows = self.vs.sessions.rows.clone();
+        let open_session = match &self.saved {
+            Some(s) => Some(s.row.id),
+            None => self.live_session.as_ref().and_then(|v| rows.iter().find(|r| r.hash == v.hash).map(|r| r.id)),
+        };
+        let w = self.settings.window_secs;
+        let interval = match &self.saved {
+            Some(s) if w > 0 => Some((s.cursor, s.cursor + w)),
+            Some(s) => Some((s.start, s.end)),
+            None if w > 0 => self.live.last_times.map(|t| (t.system.saturating_sub(w), t.system)),
+            None => None,
+        };
+        let picked = self.inspect.as_ref().filter(|i| i.src == TimeSource::System).map(|i| i.x as u64);
+        assistant::Env { db: self.settings.db(), sessions: rows, open_session, interval, picked }
+    }
+
+    /// Carries out the Assistant's jump to a log entry: shows the Logs tab
+    /// and picks the entry's time, opening its session first when another
+    /// one is shown.
+    fn assistant_jump(&mut self, env: &assistant::Env, session: Option<i64>, times: Times, ctx: &egui::Context) {
+        self.settings.tab = Tab::Logs;
+        match session {
+            Some(id) if Some(id) != env.open_session => match env.sessions.iter().find(|r| r.id == id) {
+                Some(r) => {
+                    self.pending_jump = Some((id, times));
+                    self.open_saved(r.clone(), ctx);
+                }
+                None => self.note(format!("session {id} is not in the database"), true),
+            },
+            _ => self.pick_log(times),
         }
     }
 
@@ -1596,6 +1660,8 @@ impl eframe::App for TkmApp {
         win.mark = self.inspect.as_ref().map(|i| i.x);
         let tab = self.settings.tab;
         let mut log_pick = None;
+        let assistant_env = (tab == Tab::Assistant).then(|| self.assistant_env());
+        let mut assistant_action = None;
         egui::CentralPanel::default().frame(clear(egui::Frame::central_panel(&style))).show(ui, |ui| {
             let v = match &self.saved {
                 Some(s) => View { now: &s.now, hist: &s.hist, win },
@@ -1618,8 +1684,16 @@ impl eframe::App for TkmApp {
                     };
                     log_pick = logs::show(ui, &v, logs, &mut self.vs.logs);
                 }
+                Tab::Assistant => {
+                    if let Some(env) = &assistant_env {
+                        assistant_action = assistant::show(ui, &mut self.vs.assistant, &mut self.settings.assistant, env);
+                    }
+                }
             }
         });
+        if let (Some(env), Some(assistant::Action::Jump { session, times })) = (&assistant_env, assistant_action) {
+            self.assistant_jump(env, session, times, &ctx);
+        }
         if let Some(x) = widgets::take_plot_click(&ctx) {
             self.pick(x);
         }
@@ -1631,6 +1705,7 @@ impl eframe::App for TkmApp {
         self.settings_window(&ctx);
         self.sessions_window(&ctx);
         self.about_window(&ctx);
+        assistant::settings_window(&ctx, &mut self.vs.assistant, &mut self.settings.assistant);
         if platform::client_decorations() {
             headerbar::resize_edges(&ctx);
         }

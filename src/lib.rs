@@ -37,6 +37,7 @@
 // to private helpers.
 #![allow(rustdoc::private_intra_doc_links)]
 
+pub mod assistant;
 pub mod client;
 pub mod hash;
 pub mod model;
