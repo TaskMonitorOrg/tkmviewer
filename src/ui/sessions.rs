@@ -6,6 +6,7 @@
 //! Any database in the TkmReader or TkmCollector schema can be opened (see
 //! [`crate::store`]); deleting asks for confirmation first. The list is read
 //! on a worker thread, so a slow or unreachable server never stalls the UI.
+//! Right-clicking a row copies its session hash or name.
 
 use std::sync::mpsc::{self, Receiver};
 
@@ -247,6 +248,31 @@ pub fn show(
                 if resp.double_clicked() {
                     open = Some(r.clone());
                 }
+                // Right-click selects the row and offers copies for pasting
+                // elsewhere (an issue, a chat with an assistant).
+                if resp.secondary_clicked() {
+                    st.selected = Some(r.id);
+                }
+                resp.context_menu(|ui| {
+                    let hash = w::fmt_session(&r.hash);
+                    if ui.button("Copy session hash").on_hover_text(&hash).clicked() {
+                        ui.ctx().copy_text(hash.clone());
+                        ui.close();
+                    }
+                    if ui.button("Copy session name").clicked() {
+                        ui.ctx().copy_text(r.name.clone());
+                        ui.close();
+                    }
+                    if ui.button("Copy name and hash").clicked() {
+                        ui.ctx().copy_text(format!("{} ({hash})", r.name));
+                        ui.close();
+                    }
+                    ui.separator();
+                    if ui.button("Open session").clicked() {
+                        open = Some(r.clone());
+                        ui.close();
+                    }
+                });
             });
         });
 

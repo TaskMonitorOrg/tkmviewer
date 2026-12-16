@@ -1018,7 +1018,7 @@ impl TkmApp {
                         if let Some((_, _, count)) = &saved {
                             widgets::mode_icon(ui, widgets::Mode::Saved);
                             ui.label(RichText::new(&v.device).strong().color(color::title()));
-                            ui.label(RichText::new(format!("session {}", widgets::fmt_session(&v.hash))).color(color::dim()));
+                            widgets::session_hash_label(ui, &v.hash);
                             ui.label(RichText::new(format!("{} cores", v.core_count)).color(color::dim()));
                             ui.label(RichText::new(format!("{count} samples")).color(color::dim()));
                             pick_badge(ui, &mut clear_pick);
@@ -1026,7 +1026,7 @@ impl TkmApp {
                         }
                         widgets::mode_icon(ui, widgets::Mode::Live);
                         ui.label(RichText::new(&v.device).strong().color(color::title()));
-                        ui.label(RichText::new(format!("session {}", widgets::fmt_session(&v.hash))).color(color::dim()));
+                        widgets::session_hash_label(ui, &v.hash);
                         ui.label(RichText::new(format!("{} cores", v.core_count)).color(color::dim()));
                         if !v.libtkm_version.is_empty() {
                             let ok = v.libtkm_version == SCHEMA_VERSION;

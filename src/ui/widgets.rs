@@ -837,6 +837,26 @@ pub fn fmt_session(hash: &str) -> String {
     hash.parse::<u64>().map(|h| format!("{h:016X}")).unwrap_or_else(|_| hash.to_string())
 }
 
+/// "session <hash>" label whose hash text can be selected and copied, with
+/// a right-click menu that copies the whole hash.
+///
+/// # Arguments
+/// * `ui` - Where the label goes.
+/// * `hash` - Session hash as stored (decimal); shown as [`fmt_session`].
+pub fn session_hash_label(ui: &mut Ui, hash: &str) {
+    let text = fmt_session(hash);
+    ui.label(RichText::new("session").color(color::dim()));
+    let resp = ui
+        .add(egui::Label::new(RichText::new(&text).monospace().color(color::dim())).selectable(true))
+        .on_hover_text("Session hash: select to copy, or right-click");
+    resp.context_menu(|ui| {
+        if ui.button("Copy session hash").clicked() {
+            ui.ctx().copy_text(text.clone());
+            ui.close();
+        }
+    });
+}
+
 /// Memory size in KiB (as /proc/meminfo and smaps report it), scaled.
 pub fn fmt_kb(kb: u64) -> String {
     if kb < 1024 {

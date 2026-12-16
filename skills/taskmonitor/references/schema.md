@@ -23,7 +23,9 @@ slow lanes 10-60 s), so join tables on time ranges, not on equal timestamps.
 
 - `tkmDevices(Id, Hash, Name, Address, Port)`.
 - `tkmSessions(Id, Name, Hash, CoreCount, StartTimestamp, EndTimestamp, Device)`:
-  one row per recorded connection. Start/End are host epoch seconds; End is 0
+  one row per recorded connection. `Hash` is the device's 64-bit session hash
+  as decimal text; TkmViewer shows and copies it as 16-digit hex
+  (`16059509378876591539` = `DEDED6B172FE4DB3`). Start/End are host epoch seconds; End is 0
   while a session is open or when the viewer stopped abruptly. Every data table
   has `SessionId` referencing `tkmSessions.Id`. Always filter by `SessionId`.
 - `tkmSysProcStat(CPUStatName, CPUStatAll, CPUStatUsr, CPUStatSys, CPUStatIow)`:

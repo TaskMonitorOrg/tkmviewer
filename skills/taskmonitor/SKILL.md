@@ -27,10 +27,23 @@ on macOS, `~/.local/share/tkmviewer/tkmviewer.db` on Linux,
 ```sh
 python3 scripts/tkm_query.py sessions            # what was recorded
 python3 scripts/tkm_query.py summary 3           # health overview of session 3
+python3 scripts/tkm_query.py summary DEDED6B172FE4DB3   # same, by session hash
 python3 scripts/tkm_query.py schema tkmLogs      # columns of a table
 python3 scripts/tkm_query.py sql "SELECT ..."    # any one read-only statement
 python3 scripts/tkm_query.py --format csv --out /tmp/rss.csv sql "SELECT ..."
 ```
+
+### Session hashes from TkmViewer
+
+Users often paste a session as TkmViewer copies it: a 16-digit hex hash
+(`DEDED6B172FE4DB3`) or "Name (DEDED6B172FE4DB3)". The database stores that
+hash as the decimal of the same 64-bit number in `tkmSessions.Hash` (here
+`16059509378876591539`); in Python, `int("DEDED6B172FE4DB3", 16)`. SQL needs
+the numeric `tkmSessions.Id`, so look it up first:
+`tkm_query.py sessions DEDED6B172FE4DB3` prints that session with its Id
+(`sessions` and `summary` accept the Id, the hex hash, the decimal hash or
+the pasted "Name (HASH)"). The `sessions` list shows hashes in hex, as
+TkmViewer does.
 
 Output is an aligned table by default, or `--format csv|tsv|json`; at most
 `--limit` rows (500) are printed and a note says when rows were cut.
@@ -60,7 +73,7 @@ Essentials to keep in mind:
 ## How to work
 
 1. Pick the sessions: `sessions`, then the one the user means (device, time,
-   name). For "the problem" without a time, run `summary` and look for the
+   name, or the hash they pasted). For "the problem" without a time, run `summary` and look for the
    worst moment.
 2. Find the window: error bursts, OOM kill deltas, the `MemAvailPercent`
    minimum, PSI peaks. Then zoom in and correlate across tables on

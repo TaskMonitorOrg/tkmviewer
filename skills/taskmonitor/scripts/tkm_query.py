@@ -12,13 +12,20 @@ TkmViewer's default SQLite file. A PostgreSQL database is given as a
 postgresql://user[:password]@host[:port]/dbname URL (it needs `psql`).
 
 Commands:
-  sessions              recorded sessions with device and time span
+  sessions [SESSION]    recorded sessions with device, hash and time span,
+                        or only the one SESSION names
   schema [TABLE]        tables and columns
   sql "SELECT ..."      one read-only statement ("-" reads it from stdin)
-  summary SESSION_ID    a quick health overview of one session
+  summary SESSION       a quick health overview of one session
+
+SESSION is the session Id (tkmSessions.Id) or its hash, either as the
+16-digit hex TkmViewer shows and copies (DEDED6B172FE4DB3) or as the decimal
+stored in tkmSessions.Hash. TkmViewer's "Copy name and hash" text,
+"Name (DEDED6B172FE4DB3)", works too.
 
 Examples:
   tkm_query.py sessions
+  tkm_query.py sessions DEDED6B172FE4DB3
   tkm_query.py --format csv --out mem.csv sql "SELECT SystemTime, MemAvailPercent
       FROM tkmSysProcMemInfo WHERE SessionId = 3 ORDER BY SystemTime"
   TKM_DB=postgresql://viewer@db.local/taskmonitor tkm_query.py summary 12
@@ -28,6 +35,7 @@ import argparse
 import csv
 import io
 import json
+import re
 import os
 import platform
 import shutil
@@ -224,12 +232,64 @@ def epoch_text(db, col: str) -> str:
     return f"datetime({col}, 'unixepoch')"
 
 
-def sessions(db) -> str:
+def hash_hex(h) -> str:
+    """A stored session hash (decimal text) as the 16-digit hex TkmViewer shows."""
+    try:
+        return f"{int(h):016X}"
+    except (TypeError, ValueError):
+        return str(h)
+
+
+def hash_candidates(arg: str):
+    """Stored (decimal) hash values a session argument may mean.
+
+    Accepts the hex form TkmViewer shows (with or without 0x), the decimal
+    stored form, and "Name (HEX)" as copied by TkmViewer.
+    """
+    arg = arg.strip()
+    m = re.search(r"\(([^()]*)\)\s*$", arg)
+    if m:
+        arg = m.group(1).strip()
+    out = []
+    h = arg[2:] if arg.lower().startswith("0x") else arg
+    if re.fullmatch(r"[0-9A-Fa-f]{1,16}", h) and (len(h) == 16 or h != arg or not h.isdigit()):
+        out.append(str(int(h, 16)))
+    if arg.isdigit():
+        out.append(str(int(arg)))
+    return arg, out
+
+
+def resolve_session(db, arg: str) -> int:
+    """The tkmSessions.Id that `arg` names (Id, hex hash, decimal hash)."""
+    plain, hashes = hash_candidates(arg)
+    if not plain.isdigit() and not hashes:
+        sys.exit(f"tkm_query: {arg!r} is not a session Id or hash (see: tkm_query.py sessions)")
+    rows = db.query("SELECT Id, Hash FROM tkmSessions", 1_000_000).rows
+    # A short plain number is an Id first; otherwise match the hash.
+    if plain.isdigit() and len(plain) < 16 and any(int(i) == int(plain) for i, _ in rows):
+        return int(plain)
+    by_hash = [i for i, h in rows if str(h) in hashes]
+    if by_hash:
+        return int(by_hash[0])
+    sys.exit(f"tkm_query: no session with Id or hash {arg!r} (see: tkm_query.py sessions)")
+
+
+def with_hex_hash(res: Result) -> Result:
+    """Shows the Hash column as the hex TkmViewer displays."""
+    if "Hash" not in res.columns:
+        return res
+    i = res.columns.index("Hash")
+    rows = [tuple(hash_hex(v) if n == i else v for n, v in enumerate(r)) for r in res.rows]
+    return Result(res.columns, rows, res.truncated)
+
+
+def sessions(db, sid=None) -> str:
+    where = f"WHERE s.Id = {int(sid)} " if sid is not None else ""
     return (
-        "SELECT s.Id, s.Name, d.Name AS Device, d.Address, s.CoreCount, "
+        "SELECT s.Id, s.Name, s.Hash, d.Name AS Device, d.Address, s.CoreCount, "
         f"{epoch_text(db, 's.StartTimestamp')} AS StartUTC, "
         f"CASE WHEN s.EndTimestamp = 0 THEN 'open/unknown' ELSE {epoch_text(db, 's.EndTimestamp')} END AS EndUTC "
-        "FROM tkmSessions s JOIN tkmDevices d ON d.Id = s.Device ORDER BY s.Id"
+        f"FROM tkmSessions s JOIN tkmDevices d ON d.Id = s.Device {where}ORDER BY s.Id"
     )
 
 
@@ -294,7 +354,8 @@ def main():
     out = open(a.out, "w", newline="") if a.out else sys.stdout
     try:
         if a.command == "sessions":
-            emit(db.query(sessions(db), a.limit), a.format, out)
+            sid = resolve_session(db, a.arg) if a.arg else None
+            emit(with_hex_hash(db.query(sessions(db, sid), a.limit)), a.format, out)
         elif a.command == "schema":
             names = [a.arg] if a.arg else db.tables()
             if a.arg and a.arg.lower() not in [t.lower() for t in db.tables()]:
@@ -307,9 +368,9 @@ def main():
             sql = sys.stdin.read() if a.arg == "-" else a.arg
             emit(db.query(sql, a.limit), a.format, out)
         elif a.command == "summary":
-            if not a.arg or not a.arg.isdigit():
-                sys.exit("tkm_query: summary needs a session id (see: tkm_query.py sessions)")
-            summary(db, int(a.arg), a.format, a.limit)
+            if not a.arg:
+                sys.exit("tkm_query: summary needs a session Id or hash (see: tkm_query.py sessions)")
+            summary(db, resolve_session(db, a.arg), a.format, a.limit)
     finally:
         if a.out:
             out.close()
