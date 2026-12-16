@@ -70,9 +70,14 @@ of `tkmLogs` and shows them in the Logs tab's Time column.
   - *Contexts*: per-container or per-cgroup totals with history.
   - *Memory*: meminfo breakdown, VM paging rates, all vmstat counters, buddy info.
   - *Disks & Net*: per-disk busy % and ops/s, wireless link quality.
-  - *Logs*: the log entries of the session, filtered by level and by message text (plain or regular expression), with
-    the context shown by name. Errors are highlighted in dark red, warnings in
-    dark yellow. Selecting an entry shows the data of that moment in the
+  - *Logs*: the log entries of the session, filtered by level and by text
+    in the message, App and Context (plain or, for all three, regular
+    expressions), with the context shown by name. Errors are highlighted in
+    dark red, warnings in dark yellow. Right-click puts a colour tag (Green,
+    Blue, Purple, Magenta, Cyan) on the selected entries or removes it; tags
+    are kept in memory only. Ctrl/Cmd- and Shift-click select several
+    entries, and Ctrl/Cmd+C (or the context menu) copies them as aligned
+    text. Selecting an entry shows the data of that moment in the
     other tabs; picking a time on a chart scrolls the table there. See
     [Log entries](#log-entries).
 - **Sessions window** (the database button next to Settings, or Cmd/Ctrl+O):
