@@ -36,6 +36,7 @@ mod sessions;
 mod snapshot;
 pub mod themes;
 mod timeline;
+mod welcome;
 pub mod widgets;
 
 use std::collections::VecDeque;
@@ -458,8 +459,8 @@ impl TkmApp {
     ///
     /// # Returns
     ///
-    /// The app. Without `connect`, the connect dialog opens when no device
-    /// was used before. `TKMVIEWER_SNAPSHOT_SESSION` opens a saved session
+    /// The app. Without `connect` it shows the welcome screen
+    /// ([`welcome`]). `TKMVIEWER_SNAPSHOT_SESSION` opens a saved session
     /// instead (screenshot tours, see [`snapshot`]).
     pub fn new(cc: &eframe::CreationContext<'_>, connect: Option<DeviceTarget>, db: Option<DbTarget>) -> Self {
         platform::setup(&cc.egui_ctx);
@@ -517,8 +518,6 @@ impl TkmApp {
         if let Some(t) = connect {
             app.settings.target = t;
             app.connect(&cc.egui_ctx);
-        } else if app.settings.recent.is_empty() {
-            app.show_connect = true;
         }
         app
     }
@@ -1419,14 +1418,10 @@ impl TkmApp {
         if !self.show_about {
             return;
         }
-        let icon = self.about_icon.get_or_insert_with(|| {
-            let i = platform::icon();
-            let img = egui::ColorImage::from_rgba_unmultiplied([i.width as usize, i.height as usize], &i.rgba);
-            ctx.load_texture("about_icon", img, egui::TextureOptions::LINEAR)
-        });
+        let icon = self.app_icon(ctx);
         let modal = egui::Modal::new(egui::Id::unique("about")).show(ctx, |ui| {
             ui.set_width(400.0);
-            about::show(ui, icon);
+            about::show(ui, &icon);
             ui.add_space(10.0);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui.button("Close").clicked() {
@@ -1436,6 +1431,47 @@ impl TkmApp {
         });
         if modal.should_close() {
             self.show_about = false;
+        }
+    }
+
+    /// The application icon as a texture, loaded on first use (About window
+    /// and welcome screen).
+    fn app_icon(&mut self, ctx: &egui::Context) -> egui::TextureHandle {
+        self.about_icon
+            .get_or_insert_with(|| {
+                let i = platform::icon();
+                let img = egui::ColorImage::from_rgba_unmultiplied([i.width as usize, i.height as usize], &i.rgba);
+                ctx.load_texture("about_icon", img, egui::TextureOptions::LINEAR)
+            })
+            .clone()
+    }
+
+    /// True when there is nothing to show: no live session (or attempt) and
+    /// no saved session. The central panel then shows the welcome screen.
+    fn show_welcome(&self) -> bool {
+        self.saved.is_none() && self.live_session.is_none() && !self.is_connected()
+    }
+
+    /// Carries out what the user picked on the welcome screen.
+    fn welcome_action(&mut self, action: welcome::Action, ctx: &egui::Context) {
+        match action {
+            welcome::Action::NewConnection => self.show_connect = true,
+            welcome::Action::Connect(t) => {
+                self.settings.target = t;
+                self.connect(ctx);
+            }
+            welcome::Action::OpenSession(row) => self.open_saved(row, ctx),
+            welcome::Action::OpenDatabase => {
+                if let Some(p) = rfd::FileDialog::new().add_filter("SQLite database", &["db", "sqlite", "sqlite3"]).pick_file() {
+                    self.settings.set_db(DbTarget::Sqlite(p));
+                    self.vs.sessions.selected = None;
+                    self.vs.sessions.dirty = true;
+                }
+            }
+            welcome::Action::BrowseSessions => {
+                self.show_sessions = true;
+                self.vs.sessions.dirty = true;
+            }
         }
     }
 
@@ -1596,30 +1632,46 @@ impl eframe::App for TkmApp {
         win.mark = self.inspect.as_ref().map(|i| i.x);
         let tab = self.settings.tab;
         let mut log_pick = None;
-        egui::CentralPanel::default().frame(clear(egui::Frame::central_panel(&style))).show(ui, |ui| {
-            let v = match &self.saved {
-                Some(s) => View { now: &s.now, hist: &s.hist, win },
-                None => View { now: &self.live, hist: &self.live, win },
+        let mut welcome_action = None;
+        if self.show_welcome() {
+            let icon = self.app_icon(&ctx);
+            let db = self.settings.db();
+            let loading = match &self.loading {
+                Loading::Running { what, .. } => Some(what.clone()),
+                Loading::Idle => None,
             };
-            let v = match &self.inspect {
-                Some(i) => View { now: &i.model, ..v },
-                None => v,
-            };
-            match tab {
-                Tab::Overview => overview::show(ui, &v, &mut self.vs),
-                Tab::Processes => processes::show(ui, &v, &mut self.vs.procs),
-                Tab::Contexts => contexts::show(ui, &v, &mut self.vs.contexts),
-                Tab::Memory => memory::show(ui, &v),
-                Tab::Io => io::show(ui, &v),
-                Tab::Logs => {
-                    let logs = match &self.saved {
-                        Some(s) => &s.logs,
-                        None => &self.live.logs,
-                    };
-                    log_pick = logs::show(ui, &v, logs, &mut self.vs.logs);
+            egui::CentralPanel::default().frame(clear(egui::Frame::central_panel(&style))).show(ui, |ui| {
+                welcome_action = welcome::show(ui, &icon, &db, &self.settings.recent, &mut self.vs.sessions, loading.as_deref());
+            });
+        } else {
+            egui::CentralPanel::default().frame(clear(egui::Frame::central_panel(&style))).show(ui, |ui| {
+                let v = match &self.saved {
+                    Some(s) => View { now: &s.now, hist: &s.hist, win },
+                    None => View { now: &self.live, hist: &self.live, win },
+                };
+                let v = match &self.inspect {
+                    Some(i) => View { now: &i.model, ..v },
+                    None => v,
+                };
+                match tab {
+                    Tab::Overview => overview::show(ui, &v, &mut self.vs),
+                    Tab::Processes => processes::show(ui, &v, &mut self.vs.procs),
+                    Tab::Contexts => contexts::show(ui, &v, &mut self.vs.contexts),
+                    Tab::Memory => memory::show(ui, &v),
+                    Tab::Io => io::show(ui, &v),
+                    Tab::Logs => {
+                        let logs = match &self.saved {
+                            Some(s) => &s.logs,
+                            None => &self.live.logs,
+                        };
+                        log_pick = logs::show(ui, &v, logs, &mut self.vs.logs);
+                    }
                 }
-            }
-        });
+            });
+        }
+        if let Some(a) = welcome_action {
+            self.welcome_action(a, &ctx);
+        }
         if let Some(x) = widgets::take_plot_click(&ctx) {
             self.pick(x);
         }

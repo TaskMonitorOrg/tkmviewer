@@ -2,8 +2,9 @@
 
 //! tkmviewer [--db <file.db>|postgresql://user@host[:port]/dbname] [[name@]host[:port]]
 //!
-//! Without a device argument the app opens the connect dialog (or the last
-//! device). With one it connects right away.
+//! Without a device argument the app shows its welcome screen: a new
+//! connection, recent devices and the sessions of the last used database.
+//! With one it connects right away.
 //!
 //! Log output goes to stderr through `env_logger`; set `RUST_LOG` (for
 //! example `RUST_LOG=debug`) to change the level.
