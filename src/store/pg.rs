@@ -185,7 +185,6 @@ fn value(row: &Row, k: usize) -> Value {
         Type::FLOAT4 => row.try_get::<_, Option<f32>>(k).ok().flatten().map(|f| Value::Real(f.into())),
         Type::FLOAT8 => row.try_get::<_, Option<f64>>(k).ok().flatten().map(Value::Real),
         Type::TEXT | Type::VARCHAR | Type::BPCHAR | Type::NAME => row.try_get::<_, Option<String>>(k).ok().flatten().map(Value::Text),
-        Type::BOOL => row.try_get::<_, Option<bool>>(k).ok().flatten().map(|b| Value::Integer(b.into())),
         _ => None,
     };
     v.unwrap_or(Value::Null)
@@ -194,24 +193,6 @@ fn value(row: &Row, k: usize) -> Value {
 /// Every column of a row as [`Value`]s.
 fn values(row: &Row) -> Vec<Value> {
     (0..row.len()).map(|k| value(row, k)).collect()
-}
-
-/// PostgreSQL side of [`super::query_readonly`]: one statement in a
-/// `READ ONLY` transaction with a [`super::QUERY_TIMEOUT`] statement timeout.
-///
-/// # Errors
-/// Connection, syntax or permission errors, writes, and timeouts.
-pub fn query_readonly(cfg: &PgConfig, sql: &str, max_rows: usize) -> Result<super::QueryResult> {
-    let mut c = connect(cfg)?;
-    let mut tx = c.build_transaction().read_only(true).start()?;
-    tx.batch_execute(&format!("SET LOCAL statement_timeout = {}", super::QUERY_TIMEOUT.as_millis()))?;
-    let st = tx.prepare(sql.trim().trim_end_matches(';'))?;
-    let columns = st.columns().iter().map(|c| c.name().to_string()).collect();
-    let rows = tx.query(&st, &[])?;
-    let truncated = rows.len() > max_rows;
-    let rows = rows.iter().take(max_rows).map(values).collect();
-    tx.rollback()?;
-    Ok(super::QueryResult { columns, rows, truncated })
 }
 
 /// Inserts or renames the device and starts a session, in one transaction.

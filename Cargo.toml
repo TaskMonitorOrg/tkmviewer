@@ -36,23 +36,6 @@ rfd = "0.18"
 dirs = "6"
 log = "0.4"
 env_logger = "0.11"
-# Assistant tab: HTTPS to the Claude API and skill links, JSON, keys in the
-# OS keychain, Markdown answers.
-ureq = "3"
-serde_json = "1"
-keyring = "4"
-egui_commonmark = { version = "0.27", default-features = false, features = ["pulldown_cmark"] }
-# Assistant tab, GitHub Copilot: the official Copilot SDK talking to the
-# user's installed `copilot` CLI over stdio (no bundled runtime download).
-copilot-sdk = { version = "2", default-features = false, optional = true }
-tokio = { version = "1", features = ["rt-multi-thread", "process", "io-util", "macros", "sync", "time"], optional = true }
-async-trait = { version = "0.1", optional = true }
-
-[features]
-default = ["copilot"]
-# GitHub Copilot as an assistant provider (build without it with
-# --no-default-features).
-copilot = ["dep:copilot-sdk", "dep:tokio", "dep:async-trait"]
 
 # macOS: points the app menu's "About" item at the app's own About window.
 [target.'cfg(target_os = "macos")'.dependencies]

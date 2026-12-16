@@ -155,48 +155,9 @@ read 0).
   chart scrolls the log table to the entries of that second and selects the
   first one.
 
-## Assistant
-
-The Assistant tab (key 7) is a chat with Claude or GitHub Copilot about the
-recorded sessions. The model queries the database itself, read-only, and answers with text, charts,
-log entries and tables drawn in the chat. A click on a log entry in an answer
-shows that moment in the other tabs, opening its session if needed.
-
-- **Scope**: the open session, a set of chosen sessions, or all; *Only the
-  chart interval* limits the question to the interval the charts show. A time
-  picked on a chart (System time) is passed along too.
-- **Sign-in** (⚙ in the tab, or *Assistant…* in Settings): the Claude Console
-  browser sign-in of the [`ant` CLI](https://platform.claude.com/docs/en/cli-sdks-libraries/cli/quickstart)
-  (`brew install anthropics/tap/ant` on macOS; *Sign in…* runs
-  `ant auth login`), or an API key from platform.claude.com, kept in the OS
-  keychain. Usage is billed to the Claude Console organization.
-- **Model**: `claude-opus-5-5` with effort `high` by default; any model id can
-  be typed. Requests opt in to server-side refusal fallbacks
-  (`fallbacks: "default"`) on the models that support them.
-- **Knowledge**: a built-in skill (`src/assistant/taskmonitor.md`) describes
-  the schema, units, TaskMonitor's `proc.event[...]` log lines (with exit
-  status decoding) and analysis recipes for errors, OOM kills, memory and CPU
-  pressure and memory growth. *Skills* adds Markdown files or links about the
-  target device; the model reads them when they matter.
-- **Tools**: `list_sessions`, `describe_schema`, `query_sql`, `show_chart`,
-  `show_logs`, `show_table` and `read_skill`. Queries are read-only in the
-  database itself (SQLite read-only connection with `query_only`, PostgreSQL
-  `READ ONLY` transaction) and stop after 30 s.
-- The chat lives in memory while the app runs; *New chat* starts over.
-- **GitHub Copilot** (provider in the assistant settings): goes through
-  GitHub's [Copilot SDK](https://github.com/github/copilot-sdk) and the
-  [Copilot CLI](https://docs.github.com/en/copilot/how-tos/copilot-cli/set-up-copilot-cli/install-copilot-cli)
-  installed on the computer (`npm install -g @github/copilot` or
-  `brew install --cask copilot-cli`). Sign in with the CLI's browser sign-in
-  (*Sign in…* runs `copilot login`) or a fine-grained GitHub token with the
-  *Copilot Requests* permission, kept in the OS keychain. *Status* lists the
-  models of the plan. Copilot gets the same tools and knowledge as Claude and
-  none of the CLI's own shell, file or web tools. Answers use the Copilot
-  plan's premium requests. Build without it with `--no-default-features`.
-
 ## Build and run
 
-Needs Rust 1.95 or later (edition 2024, via [rustup](https://rustup.rs)). `protoc` comes
+Needs Rust (edition 2024, via [rustup](https://rustup.rs)). `protoc` comes
 with the protoc-bin-vendored build dependency; set `PROTOC=/path/to/protoc`
 to use another one.
 
@@ -595,8 +556,7 @@ variables.
 | `client` | TCP session state machine on its own thread |
 | `store` | recorder thread and reader for SQLite (TkmReader schema) and PostgreSQL (TkmCollector schema) |
 | `model` | bounded time series, rates from cumulative counters, latest snapshots, log entries |
-| `assistant` | Claude client and tool loop, read-only tools, built-in and user skills, keychain |
-| `ui` | eframe app and the seven views |
+| `ui` | eframe app and the six views |
 
 Network and database work run on background threads; the UI drains a channel and is
 repainted when a sample lands.
