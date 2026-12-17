@@ -4028,7 +4028,7 @@ checksum = "fd3ca314f692efd6c868f8408f53fe444634a845f96c028b97d35f6a1f79f0ee"
 
 [[package]]
 name = "tkmviewer"
-version = "2.0.0-beta2"
+version = "2.0.0"
 dependencies = [
  "chrono",
  "dirs",
