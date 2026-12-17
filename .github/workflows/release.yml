@@ -2,9 +2,10 @@
 #
 # Packages and releases for TkmViewer (see README.md, "Releases").
 #
-# - A tag vX.Y.Z[-pre] whose version matches Cargo.toml: the CI checks run
-#   first, then the Linux Flatpak, the Windows zip and the macOS app bundle
-#   are built and attached to a GitHub release named after the tag.
+# - A tag vX.Y.Z[pre] whose version matches Cargo.toml (Cargo.toml 2.0.0-beta2
+#   is tag v2.0.0beta2, as in TkmReader): the CI checks run first, then the
+#   Linux Flatpak, the Windows zip and the macOS app bundle are built and
+#   attached to a GitHub release named after the tag.
 # - By hand (Actions > Release > Run workflow): builds the packages as
 #   workflow artifacts, without a release.
 name: Release
@@ -27,8 +28,8 @@ jobs:
   checks:
     uses: ./.github/workflows/ci.yml
 
-  # The tag must name the version in Cargo.toml, so the binaries, the macOS
-  # Info.plist and the release agree.
+  # The tag must name the version in Cargo.toml without its "-", so the
+  # binaries, the macOS Info.plist and the release agree.
   tag-version:
     runs-on: ubuntu-24.04
     steps:
@@ -36,7 +37,7 @@ jobs:
       - if: github.ref_type == 'tag'
         run: |
           version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)
-          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
+          if [ "v$(echo "$version" | tr -d -)" != "$GITHUB_REF_NAME" ]; then
             echo "::error::tag $GITHUB_REF_NAME does not match Cargo.toml version $version"
             exit 1
           fi
@@ -139,7 +140,8 @@ jobs:
           EOF
           if ! gh release view "$TAG" >/dev/null 2>&1; then
             flags=()
-            if [[ "$TAG" == *-* ]]; then flags+=(--prerelease); fi
+            # Anything after X.Y.Z is a pre-release.
+            if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then flags+=(--prerelease); fi
             gh release create "$TAG" --verify-tag --title "TkmViewer $TAG" --notes-file notes.md "${flags[@]}"
           fi
           gh release upload "$TAG" dist/* --clobber

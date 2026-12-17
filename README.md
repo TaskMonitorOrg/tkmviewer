@@ -536,8 +536,9 @@ The workflows in `.github/workflows` run on GitHub Actions:
 
 - **`ci.yml`, pull requests and pushes to main:** `cargo clippy` (warnings are
   errors), the tests and the API docs, on Linux.
-- **`release.yml`, version tags** (`v` + the version in `Cargo.toml`, such as
-  `v2.0.0-alpha.1`): the same checks, then the builds in parallel:
+- **`release.yml`, version tags** (`v` + the version in `Cargo.toml` without
+  its `-`, such as `v2.0.0beta2` for `2.0.0-beta2`): the same checks,
+  then the builds in parallel:
 
   | Job | Runner | Output |
   | --- | --- | --- |
