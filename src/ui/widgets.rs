@@ -837,7 +837,7 @@ pub fn fmt_session(hash: &str) -> String {
     hash.parse::<u64>().map(|h| format!("{h:016X}")).unwrap_or_else(|_| hash.to_string())
 }
 
-/// "session <hash>" label whose hash text can be selected and copied, with
+/// `session <hash>` label whose hash text can be selected and copied, with
 /// a right-click menu that copies the whole hash.
 ///
 /// # Arguments
