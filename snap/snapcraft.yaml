@@ -23,7 +23,7 @@ icon: assets/icon/tkmviewer.svg
 adopt-info: tkmviewer
 
 base: core24
-grade: devel
+grade: stable
 confinement: strict
 
 platforms:
