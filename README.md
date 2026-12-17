@@ -439,7 +439,8 @@ References: [Flatpak manifests](https://docs.flatpak.org/en/latest/manifests.htm
 
 The snap targets Ubuntu 24.04 LTS (`base: core24`) on amd64 and arm64. Build
 it on Ubuntu (or any Linux with snapd); snapcraft cannot build snaps on
-macOS. Install snapcraft and LXD, which snapcraft builds in by default:
+macOS. Install snapcraft (9.0 or later, for the `gpu` extension) and LXD, which
+snapcraft builds in by default:
 
 ```bash
 sudo snap install snapcraft --classic
@@ -544,6 +545,7 @@ The workflows in `.github/workflows` run on GitHub Actions:
   | --- | --- | --- |
   | `macos` | `macos-26` | `TkmViewer-<tag>-macos-universal.zip` (unsigned `TkmViewer.app`, Apple silicon and Intel) |
   | `flatpak` | `ubuntu-24.04`, privileged container | `TkmViewer-<tag>-linux-x86_64.flatpak` |
+  | `snap` | `ubuntu-24.04` and `ubuntu-24.04-arm`, LXD | `TkmViewer-<tag>-linux-<arch>.snap` (core24, amd64 and arm64) |
   | `windows` | `windows-2025` | `TkmViewer-<tag>-windows-x86_64.zip` (`tkmviewer.exe`, COPYING, README.md) |
 
   The `release` job then creates a GitHub release for the tag with the files

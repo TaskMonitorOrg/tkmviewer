@@ -4,8 +4,8 @@
 #
 # - A tag vX.Y.Z[pre] whose version matches Cargo.toml (Cargo.toml 2.0.0-beta2
 #   is tag v2.0.0beta2, as in TkmReader): the CI checks run first, then the
-#   Linux Flatpak, the Windows zip and the macOS app bundle are built and
-#   attached to a GitHub release named after the tag.
+#   Linux Flatpak and snaps, the Windows zip and the macOS app bundle are
+#   built and attached to a GitHub release named after the tag.
 # - By hand (Actions > Release > Run workflow): builds the packages as
 #   workflow artifacts, without a release.
 name: Release
@@ -114,8 +114,50 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  # Snap for Ubuntu 24.04 LTS (core24), built in an LXD container as in the
+  # README. The gpu extension needs snapcraft 9 or later, so this uses the
+  # snapcraft snap and not Canonical's snapcraft:8_core24 image.
+  snap:
+    needs: [checks, tag-version]
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [amd64, arm64]
+    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
+    timeout-minutes: 90
+    env:
+      ARCH: ${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install snapcraft and LXD
+        run: |
+          sudo snap install lxd
+          sudo lxd init --auto
+          # Docker on the runner drops forwarded packets, which would leave
+          # the container without network.
+          sudo iptables -P FORWARD ACCEPT
+          sudo snap install snapcraft --classic
+          snapcraft --version
+      - name: Build the snap
+        run: |
+          sudo snapcraft pack --use-lxd --verbose
+          mkdir -p dist
+          cp tkmviewer_*.snap "dist/TkmViewer-${LABEL}-linux-${ARCH}.snap"
+      - name: Check that the snap installs
+        run: |
+          sudo snap install --dangerous dist/*.snap
+          snap list tkmviewer
+          snap connections tkmviewer
+          test -x /snap/tkmviewer/current/bin/tkmviewer
+      - uses: actions/upload-artifact@v7
+        with:
+          name: snap-${{ matrix.arch }}
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7
+
   release:
-    needs: [macos, flatpak, windows]
+    needs: [macos, flatpak, snap, windows]
     if: github.ref_type == 'tag'
     runs-on: ubuntu-24.04
     permissions:
@@ -135,6 +177,7 @@ jobs:
           TkmViewer $TAG
 
           - Linux: Flatpak bundle. \`flatpak install --user TkmViewer-$TAG-linux-x86_64.flatpak\`
+          - Linux: snap (core24) for amd64 and arm64. \`sudo snap install --dangerous ./TkmViewer-$TAG-linux-<arch>.snap\`
           - Windows: portable zip with \`tkmviewer.exe\`.
           - macOS: unsigned app bundle for Apple silicon and Intel. After unpacking, run \`xattr -dr com.apple.quarantine TkmViewer.app\`.
           EOF
