@@ -29,8 +29,8 @@
 //!
 //! # See also
 //!
-//! - TaskMonitor: <https://gitlab.com/taskmonitor/taskmonitor>
-//! - LibTaskMonitor (protocol and schemas): <https://gitlab.com/taskmonitor/libtaskmonitor>
+//! - TaskMonitor: <https://github.com/TaskMonitorOrg/taskmonitor>
+//! - LibTaskMonitor (protocol and schemas): <https://github.com/TaskMonitorOrg/libtaskmonitor>
 
 #![warn(missing_docs, clippy::missing_docs_in_private_items)]
 // The docs are built with --document-private-items, so public items may link

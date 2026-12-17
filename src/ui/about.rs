@@ -11,9 +11,9 @@ use super::widgets::color;
 use crate::proto::SCHEMA_VERSION;
 
 /// Project home, where the source, issues and releases are.
-const PROJECT_URL: &str = "https://gitlab.com/taskmonitor/tkmviewer-rs";
+const PROJECT_URL: &str = "https://github.com/TaskMonitorOrg/tkmviewer";
 /// TaskMonitor, the on-device collector this viewer talks to.
-const TASKMONITOR_URL: &str = "https://gitlab.com/taskmonitor";
+const TASKMONITOR_URL: &str = "https://github.com/TaskMonitorOrg";
 /// Full text of the license.
 const LICENSE_URL: &str = "https://www.gnu.org/licenses/gpl-3.0.html";
 
@@ -47,10 +47,10 @@ pub fn show(ui: &mut Ui, icon: &egui::TextureHandle) {
         ui.label(RichText::new(super::platform::APP_ID).monospace());
         ui.end_row();
         ui.label(dim("Project"));
-        ui.hyperlink_to("gitlab.com/taskmonitor/tkmviewer-rs", PROJECT_URL);
+        ui.hyperlink_to("github.com/TaskMonitorOrg/tkmviewer", PROJECT_URL);
         ui.end_row();
         ui.label(dim("TaskMonitor"));
-        ui.hyperlink_to("gitlab.com/taskmonitor", TASKMONITOR_URL);
+        ui.hyperlink_to("github.com/TaskMonitorOrg", TASKMONITOR_URL);
         ui.end_row();
     });
     ui.add_space(10.0);
