@@ -1,0 +1,145 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# Packages and releases for TkmViewer (see README.md, "Releases").
+#
+# - A tag vX.Y.Z[-pre] whose version matches Cargo.toml: the CI checks run
+#   first, then the Linux Flatpak, the Windows zip and the macOS app bundle
+#   are built and attached to a GitHub release named after the tag.
+# - By hand (Actions > Release > Run workflow): builds the packages as
+#   workflow artifacts, without a release.
+name: Release
+
+on:
+  push:
+    tags: ["v[0-9]+.[0-9]+.[0-9]+*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  APP_ID: ro.tribootech.taskmonitor.viewer
+  CARGO_TERM_COLOR: always
+  # Names the files: the tag, or the commit when run by hand.
+  LABEL: ${{ github.ref_type == 'tag' && github.ref_name || github.sha }}
+
+jobs:
+  checks:
+    uses: ./.github/workflows/ci.yml
+
+  # The tag must name the version in Cargo.toml, so the binaries, the macOS
+  # Info.plist and the release agree.
+  tag-version:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - if: github.ref_type == 'tag'
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)
+          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
+            echo "::error::tag $GITHUB_REF_NAME does not match Cargo.toml version $version"
+            exit 1
+          fi
+
+  macos:
+    needs: [checks, tag-version]
+    runs-on: macos-26
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
+      - run: packaging/macos/build-app.sh --universal
+      # ditto keeps the bundle's symlinks and extended attributes.
+      - run: |
+          mkdir -p dist
+          ditto -c -k --keepParent target/macos/TkmViewer.app "dist/TkmViewer-${LABEL}-macos-universal.zip"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: macos
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7
+
+  flatpak:
+    needs: [checks, tag-version]
+    runs-on: ubuntu-24.04
+    container:
+      image: ghcr.io/flathub-infra/flatpak-github-actions:freedesktop-25.08
+      # flatpak-builder runs bubblewrap inside the container.
+      options: --privileged
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+      # Lists every crate of Cargo.lock as a source for the offline build
+      # (the image ships flatpak-cargo-generator).
+      - run: flatpak-cargo-generator Cargo.lock -o packaging/linux/generated-cargo-sources.json
+      - run: flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+      # rofiles-fuse needs FUSE, which containers lack.
+      - name: Build the Flatpak
+        run: |
+          flatpak-builder --user --install-deps-from=flathub --disable-rofiles-fuse --force-clean \
+            --state-dir=target/flatpak-builder --repo=target/flatpak-repo \
+            target/flatpak-build "packaging/linux/${APP_ID}.yml"
+          mkdir -p dist
+          flatpak build-bundle --runtime-repo=https://dl.flathub.org/repo/flathub.flatpakrepo \
+            target/flatpak-repo "dist/TkmViewer-${LABEL}-linux-x86_64.flatpak" "${APP_ID}"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: flatpak
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7
+
+  windows:
+    needs: [checks, tag-version]
+    runs-on: windows-2025
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      # MSVC toolchain; the image has rustup and the Visual Studio Build Tools.
+      - run: rustup toolchain install stable --profile minimal
+      - run: cargo +stable build --release --locked
+      - name: Pack the zip
+        run: |
+          $name = "TkmViewer-$env:LABEL-windows-x86_64"
+          New-Item -ItemType Directory -Force -Path "dist\$name" | Out-Null
+          Copy-Item target\release\tkmviewer.exe, COPYING, README.md -Destination "dist\$name"
+          Compress-Archive -Path "dist\$name" -DestinationPath "dist\$name.zip"
+          Remove-Item -Recurse "dist\$name"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: windows
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7
+
+  release:
+    needs: [macos, flatpak, windows]
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Create or complete the release
+        run: |
+          cat > notes.md <<EOF
+          TkmViewer $TAG
+
+          - Linux: Flatpak bundle. \`flatpak install --user TkmViewer-$TAG-linux-x86_64.flatpak\`
+          - Windows: portable zip with \`tkmviewer.exe\`.
+          - macOS: unsigned app bundle for Apple silicon and Intel. After unpacking, run \`xattr -dr com.apple.quarantine TkmViewer.app\`.
+          EOF
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            flags=()
+            if [[ "$TAG" == *-* ]]; then flags+=(--prerelease); fi
+            gh release create "$TAG" --verify-tag --title "TkmViewer $TAG" --notes-file notes.md "${flags[@]}"
+          fi
+          gh release upload "$TAG" dist/* --clobber
