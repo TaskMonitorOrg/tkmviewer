@@ -24,7 +24,7 @@
 //!    and `StopCollecting` when it is stopped.
 //!
 //! # See also
-//! - TaskMonitor: <https://gitlab.com/taskmonitor/taskmonitor>
+//! - TaskMonitor: <https://github.com/TaskMonitorOrg/taskmonitor>
 //!   (`taskmonitor.conf` sets the lanes)
 //! - [`crate::wire`] for the framing.
 

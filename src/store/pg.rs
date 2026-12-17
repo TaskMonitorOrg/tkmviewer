@@ -17,7 +17,6 @@
 //! different integer widths still work.
 //!
 //! # See also
-//! - TkmCollector (C++ reference): <https://gitlab.com/taskmonitor/tkm-collector>
 //! - postgres crate: <https://docs.rs/postgres>
 
 use std::collections::HashMap;

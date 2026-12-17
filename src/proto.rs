@@ -9,7 +9,7 @@
 //! payloads, [`crate::client`] for the session exchange).
 //!
 //! # See also
-//! - LibTaskMonitor schemas: <https://gitlab.com/taskmonitor/libtaskmonitor>
+//! - LibTaskMonitor schemas: <https://github.com/TaskMonitorOrg/libtaskmonitor>
 //! - prost: <https://docs.rs/prost>
 
 #![allow(clippy::all)]

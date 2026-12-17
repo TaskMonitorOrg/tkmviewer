@@ -13,7 +13,7 @@
 //!
 //! # See also
 //! - LibTaskMonitor `EnvelopeWriter` / `EnvelopeReader`:
-//!   <https://gitlab.com/taskmonitor/libtaskmonitor>
+//!   <https://github.com/TaskMonitorOrg/libtaskmonitor>
 //! - Protobuf varint encoding:
 //!   <https://protobuf.dev/programming-guides/encoding/#varints>
 //! - `Any` type URLs: <https://protobuf.dev/programming-guides/proto3/#any>

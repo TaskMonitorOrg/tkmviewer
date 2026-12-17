@@ -23,8 +23,8 @@
     </ul>
   </description>
   <launchable type="desktop-id">ro.tribootech.taskmonitor.viewer.desktop</launchable>
-  <url type="homepage">https://gitlab.com/taskmonitor/tkmviewer-rs</url>
-  <url type="bugtracker">https://gitlab.com/taskmonitor/tkmviewer-rs/-/issues</url>
+  <url type="homepage">https://github.com/TaskMonitorOrg/tkmviewer</url>
+  <url type="bugtracker">https://github.com/TaskMonitorOrg/tkmviewer/issues</url>
   <provides>
     <binary>tkmviewer</binary>
   </provides>

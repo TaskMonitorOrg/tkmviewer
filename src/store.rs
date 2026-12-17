@@ -28,9 +28,7 @@
 //!
 //! # See also
 //! - TkmReader (C++ reference implementation of this schema), part of the
-//!   TaskMonitor project: <https://gitlab.com/taskmonitor>
-//! - TkmCollector (C++ reference for the PostgreSQL tables):
-//!   <https://gitlab.com/taskmonitor/tkm-collector>
+//!   TaskMonitor project: <https://github.com/TaskMonitorOrg>
 //! - rusqlite: <https://docs.rs/rusqlite>
 
 use std::collections::{HashMap, HashSet};

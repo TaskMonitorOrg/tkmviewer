@@ -16,8 +16,8 @@ description: |
   - Memory, disk and wireless details
   - Recorded sessions with a timeline to browse them later
 license: GPL-3.0-or-later
-website: https://gitlab.com/taskmonitor/tkmviewer-rs
-issues: https://gitlab.com/taskmonitor/tkmviewer-rs/-/issues
+website: https://github.com/TaskMonitorOrg/tkmviewer
+issues: https://github.com/TaskMonitorOrg/tkmviewer/issues
 icon: assets/icon/tkmviewer.svg
 # The version comes from Cargo.toml (see the tkmviewer part).
 adopt-info: tkmviewer

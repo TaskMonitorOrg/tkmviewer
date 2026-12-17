@@ -2,7 +2,7 @@
 
 A rewrite of TkmViewer in Rust with [egui](https://github.com/emilk/egui).
 Instead of only opening TkmReader SQLite files, it connects to a
-[TaskMonitor](https://gitlab.com/taskmonitor/taskmonitor) device over TCP,
+[TaskMonitor](https://github.com/TaskMonitorOrg/taskmonitor) device over TCP,
 shows its data live in htop/btop-style views, and records every connection as
 a session in a SQLite file that uses the same schema TkmReader writes, or in a
 PostgreSQL database with the tables TkmCollector writes.
@@ -10,7 +10,7 @@ PostgreSQL database with the tables TkmCollector writes.
 ## Interface version
 
 TkmViewer uses
-[LibTaskMonitor v1.4.1](https://gitlab.com/taskmonitor/libtaskmonitor/-/tags/v1.4.1)
+[LibTaskMonitor v1.4.1](https://github.com/TaskMonitorOrg/libtaskmonitor/tree/v1.4.1)
 as its interface. The `Envelope`,
 `Collector`, `Monitor` and `Logger` schemas in `proto/` are vendored unchanged
 from that release, and the About dialog and the session info compare a
@@ -87,8 +87,7 @@ of `tkmLogs` and shows them in the Logs tab's Time column.
 - **SQLite or PostgreSQL storage.** The connect dialog picks where sessions
   are recorded and listed: an SQLite file, or a PostgreSQL server (host,
   port, database, user, password; "Test connection" lists its sessions).
-  PostgreSQL uses the same tables as
-  [tkm-collector](https://gitlab.com/taskmonitor/tkm-collector)'s
+  PostgreSQL uses the same tables as the former TkmCollector's
   `PQDatabase`, so sessions recorded by the collector show up in the session
   picker and the sessions window, and the collector can share the database.
   The password is kept only while the app runs unless "Remember password" is
