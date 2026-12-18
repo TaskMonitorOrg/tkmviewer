@@ -44,7 +44,7 @@ use rusqlite::{Connection, OpenFlags, OptionalExtension, params, params_from_ite
 
 use crate::client::DeviceTarget;
 use crate::hash::device_hash;
-use crate::proto::{logger, monitor};
+use crate::proto::{monitor, types};
 use crate::sample::{Payload, Sample, Times};
 
 mod pg;
@@ -267,7 +267,7 @@ pub mod cols {
         "FreePagesDelayTotal", "FreePagesDelayAverage", "ThrashingCount", "ThrashingDelayTotal",
         "ThrashingDelayAverage",
     ];
-    /// `tkmProcInfo` columns: the `monitor::ProcInfoEntry` fields. `CPID`
+    /// `tkmProcInfo` columns: the `types::ProcInfoEntry` fields. `CPID`
     /// holds `nstgid` (LibTaskMonitor v1.4.0), the process id in the
     /// process's own pid namespace, as `CPID` does in `tkmLogs`.
     pub const PROC_INFO: &[&str] = &[
@@ -286,7 +286,7 @@ pub mod cols {
         "Name", "Status", "QualityLink", "QualityLevel", "QualityNoise", "DiscardedNWId",
         "DiscardedCrypt", "DiscardedFrag", "DiscardedRetry", "DiscardedMisc", "MissedBeacon",
     ];
-    /// `tkmLogs` columns: the `logger::LogEntry` fields. `PID` is the
+    /// `tkmLogs` columns: the `types::LogEntry` fields. `PID` is the
     /// process id in the root pid namespace, `CPID` (LibTaskMonitor v1.3.0)
     /// the same process as the logger saw it in its own pid namespace. The entry's own
     /// `system_time_sec` and `monotonic_time_sec` are stored in the
@@ -451,7 +451,7 @@ pub fn rows_of(p: &Payload) -> (Table, Vec<Vec<Value>>) {
             vec![vec![i(e.fork_count), i(e.exec_count), i(e.exit_count), i(e.uid_count), i(e.gid_count)]],
         ),
         Payload::SysProcStat(s) => {
-            let cpu = |c: &monitor::CpuStat| vec![t(&c.name), i(c.all), i(c.usr), i(c.sys), i(c.iow)];
+            let cpu = |c: &types::CpuStat| vec![t(&c.name), i(c.all), i(c.usr), i(c.sys), i(c.iow)];
             let mut rows = Vec::new();
             if let Some(c) = &s.cpu {
                 rows.push(cpu(c));
@@ -1298,7 +1298,7 @@ impl Grouper {
         let v = RowVals { vals, base: 3 };
         if table == Table::Logs {
             // One package per stored entry; the entry keeps its own times.
-            let entry = logger::LogEntry {
+            let entry = types::LogEntry {
                 app_name: v.s(0),
                 pid: v.u32(1),
                 cpid: v.u32(2),
@@ -1310,7 +1310,7 @@ impl Grouper {
                 monotonic_time_sec: times.monotonic,
                 monotonic_time_usec: v.u32(7),
             };
-            f(Sample { times, payload: Payload::LogPackage(logger::LogPackage { entry: vec![entry] }) });
+            f(Sample { times, payload: Payload::LogPackage(types::LogPackage { entry: vec![entry] }) });
             return;
         }
         if !table.is_list() {
@@ -1418,7 +1418,7 @@ fn empty_list(t: Table) -> Payload {
 fn push_list_row(p: &mut Payload, v: &RowVals) {
     match p {
         Payload::SysProcStat(s) => {
-            let c = monitor::CpuStat {
+            let c = types::CpuStat {
                 name: v.s(0),
                 all: v.u32(1),
                 usr: v.u32(2),
@@ -1431,7 +1431,7 @@ fn push_list_row(p: &mut Payload, v: &RowVals) {
                 s.core.push(c);
             }
         }
-        Payload::SysProcDiskStats(d) => d.disk.push(monitor::DiskStatEntry {
+        Payload::SysProcDiskStats(d) => d.disk.push(types::DiskStatEntry {
             node_major: v.u32(0),
             node_minor: v.u32(1),
             name: v.s(2),
@@ -1445,7 +1445,7 @@ fn push_list_row(p: &mut Payload, v: &RowVals) {
             io_spent_ms: v.u(10),
             io_weighted_ms: v.u(11),
         }),
-        Payload::ProcInfo(p) => p.entry.push(monitor::ProcInfoEntry {
+        Payload::ProcInfo(p) => p.entry.push(types::ProcInfoEntry {
             comm: v.s(0),
             pid: v.u32(1),
             ppid: v.u32(2),
@@ -1458,7 +1458,7 @@ fn push_list_row(p: &mut Payload, v: &RowVals) {
             mem_pss: v.u(9),
             fd_count: v.u32(10),
         }),
-        Payload::ContextInfo(c) => c.entry.push(monitor::ContextInfoEntry {
+        Payload::ContextInfo(c) => c.entry.push(types::ContextInfoEntry {
             ctx_id: v.u(0),
             ctx_name: v.s(1),
             total_cpu_time: v.u(2),
@@ -1467,12 +1467,12 @@ fn push_list_row(p: &mut Payload, v: &RowVals) {
             total_mem_pss: v.u(5),
             total_fd_count: v.u32(6),
         }),
-        Payload::SysProcBuddyInfo(b) => b.node.push(monitor::BuddyInfo {
+        Payload::SysProcBuddyInfo(b) => b.node.push(types::BuddyInfo {
             name: v.s(0),
             zone: v.s(1),
             data: v.s(2),
         }),
-        Payload::SysProcWireless(w) => w.ifw.push(monitor::WlanInterface {
+        Payload::SysProcWireless(w) => w.ifw.push(types::WlanInterface {
             name: v.s(0),
             status: v.s(1),
             quality_link: v.i32(2),
@@ -1495,14 +1495,14 @@ fn push_list_row(p: &mut Payload, v: &RowVals) {
 /// If `t` is a list table.
 fn single_row(t: Table, v: &RowVals) -> Payload {
     match t {
-        Table::ProcEvent => Payload::ProcEvent(monitor::ProcEvent {
+        Table::ProcEvent => Payload::ProcEvent(types::ProcEvent {
             fork_count: v.u32(0),
             exec_count: v.u32(1),
             exit_count: v.u32(2),
             uid_count: v.u32(3),
             gid_count: v.u32(4),
         }),
-        Table::SysProcMemInfo => Payload::SysProcMemInfo(monitor::SysProcMemInfo {
+        Table::SysProcMemInfo => Payload::SysProcMemInfo(types::SysProcMemInfo {
             mem_total: v.u(0),
             mem_free: v.u(1),
             mem_available: v.u(2),
@@ -1523,15 +1523,15 @@ fn single_row(t: Table, v: &RowVals) -> Payload {
             cma_free: v.u(17),
         }),
         Table::SysProcPressure => {
-            let psi = |k: usize| -> Option<monitor::PsiData> {
-                Some(monitor::PsiData {
+            let psi = |k: usize| -> Option<types::PsiData> {
+                Some(types::PsiData {
                     avg10: v.f(k),
                     avg60: v.f(k + 1),
                     avg300: v.f(k + 2),
                     total: v.u(k + 3),
                 })
             };
-            Payload::SysProcPressure(monitor::SysProcPressure {
+            Payload::SysProcPressure(types::SysProcPressure {
                 cpu_some: psi(0),
                 cpu_full: psi(4),
                 mem_some: psi(8),
@@ -1545,7 +1545,7 @@ fn single_row(t: Table, v: &RowVals) -> Payload {
             for (k, slot) in a.iter_mut().enumerate() {
                 *slot = v.u(k);
             }
-            Payload::SysProcVmStat(monitor::SysProcVmStat {
+            Payload::SysProcVmStat(types::SysProcVmStat {
                 pgpgin: a[0],
                 pgpgout: a[1],
                 pswpin: a[2],
@@ -1580,7 +1580,7 @@ fn single_row(t: Table, v: &RowVals) -> Payload {
                 thp_swpout_fallback: a[31],
             })
         }
-        Table::ProcAcct => Payload::ProcAcct(monitor::ProcAcct {
+        Table::ProcAcct => Payload::ProcAcct(types::ProcAcct {
             ac_comm: v.s(0),
             ac_uid: v.u32(1),
             ac_gid: v.u32(2),
@@ -1588,29 +1588,29 @@ fn single_row(t: Table, v: &RowVals) -> Payload {
             ac_ppid: v.u32(4),
             ac_utime: v.u(5),
             ac_stime: v.u(6),
-            cpu: Some(monitor::ProcAcctCpu {
+            cpu: Some(types::ProcAcctCpu {
                 cpu_count: v.u(7),
                 cpu_run_real_total: v.u(8),
                 cpu_run_virtual_total: v.u(9),
                 cpu_delay_total: v.u(10),
                 cpu_delay_average: v.u(11),
             }),
-            mem: Some(monitor::ProcAcctMem {
+            mem: Some(types::ProcAcctMem {
                 coremem: v.u(12),
                 virtmem: v.u(13),
                 hiwater_rss: v.u(14),
                 hiwater_vm: v.u(15),
             }),
-            ctx: Some(monitor::ProcAcctCtx {
+            ctx: Some(types::ProcAcctCtx {
                 nvcsw: v.u(16),
                 nivcsw: v.u(17),
             }),
-            swp: Some(monitor::ProcAcctSwp {
+            swp: Some(types::ProcAcctSwp {
                 swapin_count: v.u(18),
                 swapin_delay_total: v.u(19),
                 swapin_delay_average: v.u(20),
             }),
-            io: Some(monitor::ProcAcctIo {
+            io: Some(types::ProcAcctIo {
                 blkio_count: v.u(21),
                 blkio_delay_total: v.u(22),
                 blkio_delay_average: v.u(23),
@@ -1621,12 +1621,12 @@ fn single_row(t: Table, v: &RowVals) -> Payload {
                 read_syscalls: v.u(28),
                 write_syscalls: v.u(29),
             }),
-            reclaim: Some(monitor::ProcAcctReclaim {
+            reclaim: Some(types::ProcAcctReclaim {
                 freepages_count: v.u(30),
                 freepages_delay_total: v.u(31),
                 freepages_delay_average: v.u(32),
             }),
-            thrashing: Some(monitor::ProcAcctThrashing {
+            thrashing: Some(types::ProcAcctThrashing {
                 thrashing_count: v.u(33),
                 thrashing_delay_total: v.u(34),
                 thrashing_delay_average: v.u(35),
@@ -1654,9 +1654,9 @@ mod tests {
         conn.execute("INSERT INTO tkmSessions (Hash,Name,CoreCount,StartTimestamp,EndTimestamp,Device) VALUES ('s','s',1,0,0,1)", []).unwrap();
         let times = Times { system: 5, monotonic: 5, receive: 5 };
         for all in [10, 20] {
-            let st = monitor::SysProcStat {
-                cpu: Some(monitor::CpuStat { name: "cpu".into(), all, ..Default::default() }),
-                core: vec![monitor::CpuStat { name: "cpu0".into(), all, ..Default::default() }],
+            let st = types::SysProcStat {
+                cpu: Some(types::CpuStat { name: "cpu".into(), all, ..Default::default() }),
+                core: vec![types::CpuStat { name: "cpu0".into(), all, ..Default::default() }],
             };
             insert_sample(&conn, 1, &Sample { times, payload: Payload::SysProcStat(st) }).unwrap();
         }
@@ -1689,31 +1689,31 @@ mod tests {
             let times = Times { system: 10, monotonic: 20, receive: 30 };
             rec.sample(Arc::new(Sample {
                 times,
-                payload: Payload::ProcInfo(monitor::ProcInfo {
+                payload: Payload::ProcInfo(types::ProcInfo {
                     entry: vec![
-                        monitor::ProcInfoEntry { comm: "it's".into(), pid: 1, nstgid: 3, ctx_id: u64::MAX, ..Default::default() },
-                        monitor::ProcInfoEntry { comm: "b".into(), pid: 2, ..Default::default() },
+                        types::ProcInfoEntry { comm: "it's".into(), pid: 1, nstgid: 3, ctx_id: u64::MAX, ..Default::default() },
+                        types::ProcInfoEntry { comm: "b".into(), pid: 2, ..Default::default() },
                     ],
                 }),
             }));
             rec.sample(Arc::new(Sample {
                 times,
-                payload: Payload::SysProcStat(monitor::SysProcStat {
-                    cpu: Some(monitor::CpuStat { name: "cpu".into(), all: 50, ..Default::default() }),
-                    core: vec![monitor::CpuStat { name: "cpu0".into(), all: 40, ..Default::default() }],
+                payload: Payload::SysProcStat(types::SysProcStat {
+                    cpu: Some(types::CpuStat { name: "cpu".into(), all: 50, ..Default::default() }),
+                    core: vec![types::CpuStat { name: "cpu0".into(), all: 40, ..Default::default() }],
                 }),
             }));
             rec.sample(Arc::new(Sample {
                 times,
-                payload: Payload::SysProcPressure(monitor::SysProcPressure {
-                    io_full: Some(monitor::PsiData { avg10: 1.5, total: 7, ..Default::default() }),
+                payload: Payload::SysProcPressure(types::SysProcPressure {
+                    io_full: Some(types::PsiData { avg10: 1.5, total: 7, ..Default::default() }),
                     ..Default::default()
                 }),
             }));
             rec.sample(Arc::new(Sample {
                 times,
-                payload: Payload::SysProcDiskStats(monitor::SysProcDiskStats {
-                    disk: vec![monitor::DiskStatEntry { node_major: 8, node_minor: 1, name: "sda1".into(), reads_completed: u64::MAX, ..Default::default() }],
+                payload: Payload::SysProcDiskStats(types::SysProcDiskStats {
+                    disk: vec![types::DiskStatEntry { node_major: 8, node_minor: 1, name: "sda1".into(), reads_completed: u64::MAX, ..Default::default() }],
                 }),
             }));
             rec.end_session(2000);
@@ -1785,10 +1785,10 @@ mod tests {
             rec.begin_session(monitor::SessionInfo { hash: hash.into(), ..Default::default() }, DeviceTarget::default(), 1000);
             rec.sample(Arc::new(Sample {
                 times: Times { system: 100, monotonic: 50, receive: 101 },
-                payload: Payload::LogPackage(logger::LogPackage {
+                payload: Payload::LogPackage(types::LogPackage {
                     entry: vec![
-                        logger::LogEntry { app_name: "app".into(), pid: 9, cpid: 3, cid: u64::MAX, prio: 1, message: "it's broken".into(), system_time_sec: 98, system_time_usec: 999_999, monotonic_time_sec: 48, monotonic_time_usec: 7 },
-                        logger::LogEntry { app_name: "b".into(), prio: 4, message: "ok".into(), system_time_sec: 99, monotonic_time_sec: 49, ..Default::default() },
+                        types::LogEntry { app_name: "app".into(), pid: 9, cpid: 3, cid: u64::MAX, prio: 1, message: "it's broken".into(), system_time_sec: 98, system_time_usec: 999_999, monotonic_time_sec: 48, monotonic_time_usec: 7 },
+                        types::LogEntry { app_name: "b".into(), prio: 4, message: "ok".into(), system_time_sec: 99, monotonic_time_sec: 49, ..Default::default() },
                     ],
                 }),
             }));

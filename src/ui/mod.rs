@@ -1038,7 +1038,7 @@ impl TkmApp {
                             }
                         }
                         for l in v.lanes.iter().filter(|l| !l.sources.is_empty()) {
-                            let srcs: Vec<&str> = l.sources.iter().map(|s| s.as_str_name()).collect();
+                            let srcs: Vec<&str> = l.sources.iter().map(|s| s.as_str_name().trim_end_matches("Source")).collect();
                             ui.label(RichText::new(format!("{} {}", l.name, widgets::fmt_interval(l.interval))).color(color::accent_text()))
                                 .on_hover_text(srcs.join(", "));
                         }

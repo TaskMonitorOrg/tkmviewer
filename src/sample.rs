@@ -7,8 +7,8 @@
 //! [`Payload`] variant so the rest of the app ([`crate::model`],
 //! [`crate::store`]) works with typed messages.
 
-use crate::proto::logger;
-use crate::proto::monitor::{self, data::What};
+use crate::proto::monitor;
+use crate::proto::types::{self, DataSourceType};
 use crate::wire::{WireError, unpack};
 
 /// The three clocks every sample is stamped with.
@@ -82,34 +82,33 @@ impl Times {
 }
 
 /// Typed content of a `monitor::Data` message, one variant per
-/// `Data.What` value (the TaskMonitor data sources).
+/// `DataSourceType` value (the TaskMonitor data sources).
 #[derive(Debug, Clone)]
 pub enum Payload {
     /// Per-process taskstats accounting (delays, CPU, memory).
-    ProcAcct(monitor::ProcAcct),
+    ProcAcct(types::ProcAcct),
     /// Process list with CPU and memory use (from /proc/PID/stat).
-    ProcInfo(monitor::ProcInfo),
+    ProcInfo(types::ProcInfo),
     /// Netlink process event counters (fork, exec, exit, uid, gid).
-    ProcEvent(monitor::ProcEvent),
+    ProcEvent(types::ProcEvent),
     /// Per-context (cgroup/container) totals.
-    ContextInfo(monitor::ContextInfo),
+    ContextInfo(types::ContextInfo),
     /// /proc/stat CPU usage, total and per core.
-    SysProcStat(monitor::SysProcStat),
+    SysProcStat(types::SysProcStat),
     /// /proc/pressure PSI averages for CPU, memory and I/O.
-    SysProcPressure(monitor::SysProcPressure),
+    SysProcPressure(types::SysProcPressure),
     /// /proc/meminfo.
-    SysProcMemInfo(monitor::SysProcMemInfo),
+    SysProcMemInfo(types::SysProcMemInfo),
     /// /proc/diskstats.
-    SysProcDiskStats(monitor::SysProcDiskStats),
+    SysProcDiskStats(types::SysProcDiskStats),
     /// /proc/buddyinfo free blocks per order.
-    SysProcBuddyInfo(monitor::SysProcBuddyInfo),
+    SysProcBuddyInfo(types::SysProcBuddyInfo),
     /// /proc/net/wireless link quality.
-    SysProcWireless(monitor::SysProcWireless),
+    SysProcWireless(types::SysProcWireless),
     /// /proc/vmstat counters.
-    SysProcVmStat(monitor::SysProcVmStat),
-    /// Log entries the device collected since its previous package
-    /// (`monitor::LogPackage` unwrapped to the `logger::LogPackage` it carries).
-    LogPackage(logger::LogPackage),
+    SysProcVmStat(types::SysProcVmStat),
+    /// Log entries the device collected since its previous package.
+    LogPackage(types::LogPackage),
 }
 
 /// One decoded sample: payload plus the clocks it was taken at.
@@ -140,22 +139,22 @@ impl Sample {
         let Some(any) = data.payload.as_ref() else {
             return Ok(None);
         };
-        let Ok(what) = What::try_from(data.what) else {
+        let Ok(what) = DataSourceType::try_from(data.what) else {
             return Ok(None);
         };
         let payload = match what {
-            What::ProcAcct => Payload::ProcAcct(unpack(any)?),
-            What::ProcInfo => Payload::ProcInfo(unpack(any)?),
-            What::ProcEvent => Payload::ProcEvent(unpack(any)?),
-            What::ContextInfo => Payload::ContextInfo(unpack(any)?),
-            What::SysProcStat => Payload::SysProcStat(unpack(any)?),
-            What::SysProcPressure => Payload::SysProcPressure(unpack(any)?),
-            What::SysProcMemInfo => Payload::SysProcMemInfo(unpack(any)?),
-            What::SysProcDiskStats => Payload::SysProcDiskStats(unpack(any)?),
-            What::SysProcBuddyInfo => Payload::SysProcBuddyInfo(unpack(any)?),
-            What::SysProcWireless => Payload::SysProcWireless(unpack(any)?),
-            What::SysProcVmStat => Payload::SysProcVmStat(unpack(any)?),
-            What::LogPackage => Payload::LogPackage(unpack::<monitor::LogPackage>(any)?.pkg.unwrap_or_default()),
+            DataSourceType::ProcAcctSource => Payload::ProcAcct(unpack(any)?),
+            DataSourceType::ProcInfoSource => Payload::ProcInfo(unpack(any)?),
+            DataSourceType::ProcEventSource => Payload::ProcEvent(unpack(any)?),
+            DataSourceType::ContextInfoSource => Payload::ContextInfo(unpack(any)?),
+            DataSourceType::SysProcStatSource => Payload::SysProcStat(unpack(any)?),
+            DataSourceType::SysProcPressureSource => Payload::SysProcPressure(unpack(any)?),
+            DataSourceType::SysProcMemInfoSource => Payload::SysProcMemInfo(unpack(any)?),
+            DataSourceType::SysProcDiskStatsSource => Payload::SysProcDiskStats(unpack(any)?),
+            DataSourceType::SysProcBuddyInfoSource => Payload::SysProcBuddyInfo(unpack(any)?),
+            DataSourceType::SysProcWirelessSource => Payload::SysProcWireless(unpack(any)?),
+            DataSourceType::SysProcVmStatSource => Payload::SysProcVmStat(unpack(any)?),
+            DataSourceType::LogPackageSource => Payload::LogPackage(unpack(any)?),
         };
         Ok(Some(Sample {
             times: Times {

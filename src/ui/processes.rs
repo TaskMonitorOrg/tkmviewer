@@ -17,7 +17,7 @@ use egui_extras::{Column, TableBuilder};
 
 use super::widgets::{self as w, PlotWindow, Series, View, color, panel, sort_header, time_plot};
 use crate::model::Model;
-use crate::proto::monitor::ProcInfoEntry;
+use crate::proto::types::ProcInfoEntry;
 
 /// Sortable columns of the process table.
 #[derive(Clone, Copy, PartialEq, Eq, Default)]

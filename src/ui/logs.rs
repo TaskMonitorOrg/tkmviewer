@@ -39,7 +39,7 @@ use regex::{Regex, RegexBuilder};
 
 use super::widgets::{self as w, TABLE_CELL_MARGIN, View, color};
 use crate::model::{LogRow, Logs, log_priority};
-use crate::proto::logger::log_entry::Priority;
+use crate::proto::types::log_entry::Priority;
 use crate::sample::{TimeSource, Times};
 
 /// Background of error and fatal rows.
@@ -824,7 +824,7 @@ fn table(ui: &mut Ui, logs: &Logs, st: &mut State, src: TimeSource, scroll: Opti
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::proto::logger::LogEntry;
+    use crate::proto::types::LogEntry;
 
     fn row(seq: u64, sys: u64, prio: Priority, msg: &str) -> LogRow {
         LogRow {

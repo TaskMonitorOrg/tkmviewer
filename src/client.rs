@@ -5,10 +5,12 @@
 //! Runs on its own thread and drives the TaskMonitor session flow: connect,
 //! send the Descriptor, request a session, ask the device to start
 //! collecting, then read the data it streams. Since LibTaskMonitor v1.2.0
-//! the device pushes every data source on its own lane timers
+//! the device pushes the data sources on their own lane timers
 //! (taskmonitor.conf) to the collectors that started collecting; there are no
-//! more `Get*` requests to poll with. Nothing is hard-coded here except
-//! connection timeouts and the reconnect delay.
+//! more `Get*` requests to poll with. Since LibTaskMonitor v1.5.0 the
+//! collector names the data sources it wants in `StartCollecting`; this
+//! client asks for every source the device announces. Nothing is hard-coded
+//! here except connection timeouts and the reconnect delay.
 //!
 //! # Protocol
 //! 1. The client connects and sends a `collector::Message` of type
@@ -17,7 +19,10 @@
 //!    `monitor::Message` of type `SetSession` carrying a `SessionInfo`
 //!    (lane intervals and sources, keep-alive interval, core count, ...).
 //! 3. The client sends `GetStartupData` once (data recorded at boot, when
-//!    the device has it) and `StartCollecting`.
+//!    the device has it) and `StartCollecting`, whose data is a
+//!    `collector::DataSources` listing every source of the three
+//!    `SessionInfo` lanes ([`requested_sources`]). The device closes the
+//!    connection if the list is missing or empty.
 //! 4. The device then sends `Data` messages for each lane, including the
 //!    `LogPackage`s of its system logger, which become
 //!    [`ClientEvent::Sample`]s. The client only sends `KeepAlive` when idle,
@@ -38,7 +43,8 @@ use std::time::{Duration, Instant};
 use crate::proto::{
     Recipient, collector,
     collector::request::Type as Req,
-    monitor::{self, session_info::DataSource},
+    monitor,
+    types::DataSourceType,
 };
 use crate::sample::{Sample, now_secs};
 use crate::wire::{FrameDecoder, encode_frame, pack, to_monitor, unpack};
@@ -102,7 +108,7 @@ pub struct LaneInfo {
     /// Update interval; zero means the lane is off.
     pub interval: Duration,
     /// Data sources the device sends on each update.
-    pub sources: Vec<DataSource>,
+    pub sources: Vec<DataSourceType>,
 }
 
 /// What the client thread reports, in order, to the sink given to [`spawn`].
@@ -274,11 +280,32 @@ impl Conn {
     /// # Errors
     /// As [`send_env`](Self::send_env).
     fn request(&mut self, t: Req) -> Result<(), String> {
+        self.send_request(t, None)
+    }
+
+    /// Sends `StartCollecting` with the data sources to receive.
+    ///
+    /// # Arguments
+    /// * `sources` - `DataSourceType` values, as [`requested_sources`]
+    ///   returns them.
+    ///
+    /// # Errors
+    /// As [`send_env`](Self::send_env).
+    fn start_collecting(&mut self, sources: &[i32]) -> Result<(), String> {
+        let data = pack(&collector::DataSources { sources: sources.to_vec() });
+        self.send_request(Req::StartCollecting, Some(data))
+    }
+
+    /// Sends a `collector::Request` of type `t` with optional request data.
+    ///
+    /// # Errors
+    /// As [`send_env`](Self::send_env).
+    fn send_request(&mut self, t: Req, data: Option<prost_types::Any>) -> Result<(), String> {
         let id = t.as_str_name().to_string();
         self.send_env(&to_monitor(&collector::Request {
             id,
             r#type: t as i32,
-            data: None,
+            data,
         }))
     }
 }
@@ -317,8 +344,8 @@ fn open(target: &DeviceTarget) -> Result<(TcpStream, SocketAddr), String> {
 /// Fast, pace and slow lanes in that order. Unknown source numbers are
 /// dropped; disabled lanes are kept with their zero interval.
 pub fn lanes_of(info: &monitor::SessionInfo) -> Vec<LaneInfo> {
-    let conv = |v: &[i32]| -> Vec<DataSource> {
-        v.iter().filter_map(|s| DataSource::try_from(*s).ok()).collect()
+    let conv = |v: &[i32]| -> Vec<DataSourceType> {
+        v.iter().filter_map(|s| DataSourceType::try_from(*s).ok()).collect()
     };
     vec![
         LaneInfo {
@@ -337,6 +364,28 @@ pub fn lanes_of(info: &monitor::SessionInfo) -> Vec<LaneInfo> {
             sources: conv(&info.slow_lane_sources),
         },
     ]
+}
+
+/// The data sources to request in `StartCollecting`: every source the
+/// device announces in the three `SessionInfo` lanes, once each, in lane
+/// order.
+///
+/// The raw values are kept, also the ones this build doesn't know (newer
+/// TaskMonitor): the device sends them and [`Sample::from_data`] skips them.
+///
+/// # Arguments
+/// * `info` - The device's `SessionInfo`.
+///
+/// # Returns
+/// The `DataSourceType` values; empty if the device announced none.
+pub fn requested_sources(info: &monitor::SessionInfo) -> Vec<i32> {
+    let mut sources = Vec::new();
+    for s in info.fast_lane_sources.iter().chain(&info.pace_lane_sources).chain(&info.slow_lane_sources) {
+        if !sources.contains(s) {
+            sources.push(*s);
+        }
+    }
+    sources
 }
 
 /// Runs one connection from TCP connect until it ends.
@@ -441,6 +490,10 @@ fn connection<F: Fn(ClientEvent)>(cfg: &ClientConfig, rx: &Receiver<Command>, si
                         log::warn!("ignoring second SetSession on the same connection");
                         continue;
                     }
+                    let sources = requested_sources(&info);
+                    if sources.is_empty() {
+                        return Exit::Lost("device announced no data sources".into());
+                    }
                     let lane_info = lanes_of(&info);
                     let longest = lane_info
                         .iter()
@@ -456,11 +509,9 @@ fn connection<F: Fn(ClientEvent)>(cfg: &ClientConfig, rx: &Receiver<Command>, si
                         started: now_secs(),
                     });
                     session = Some(info);
-                    // From here on the device streams the data; nothing is polled.
-                    for r in [Req::GetStartupData, Req::StartCollecting] {
-                        if let Err(e) = conn.request(r) {
-                            return Exit::Lost(e);
-                        }
+                    // From here on the device streams the requested data; nothing is polled.
+                    if let Err(e) = conn.request(Req::GetStartupData).and_then(|()| conn.start_collecting(&sources)) {
+                        return Exit::Lost(e);
                     }
                 }
                 Ok(monitor::message::Type::Data) => {
@@ -518,14 +569,35 @@ mod tests {
     fn lanes_keep_known_sources() {
         let info = monitor::SessionInfo {
             fast_lane_interval: 1_000_000,
-            fast_lane_sources: vec![DataSource::SysProcStat as i32, DataSource::LogPackage as i32, 99],
+            fast_lane_sources: vec![DataSourceType::SysProcStatSource as i32, DataSourceType::LogPackageSource as i32, 99],
             slow_lane_interval: 5_000_000,
             ..Default::default()
         };
         let lanes = lanes_of(&info);
         assert_eq!(lanes.len(), 3);
         assert_eq!(lanes[0].interval, Duration::from_secs(1));
-        assert_eq!(lanes[0].sources, vec![DataSource::SysProcStat, DataSource::LogPackage]);
+        assert_eq!(lanes[0].sources, vec![DataSourceType::SysProcStatSource, DataSourceType::LogPackageSource]);
         assert!(lanes[1].interval.is_zero() && lanes[2].sources.is_empty());
+    }
+
+    #[test]
+    fn requests_all_lane_sources_once() {
+        let info = monitor::SessionInfo {
+            fast_lane_sources: vec![DataSourceType::SysProcStatSource as i32, DataSourceType::LogPackageSource as i32],
+            pace_lane_sources: vec![DataSourceType::ProcInfoSource as i32, DataSourceType::SysProcStatSource as i32],
+            slow_lane_sources: vec![DataSourceType::ProcAcctSource as i32, 99],
+            ..Default::default()
+        };
+        assert_eq!(
+            requested_sources(&info),
+            vec![
+                DataSourceType::SysProcStatSource as i32,
+                DataSourceType::LogPackageSource as i32,
+                DataSourceType::ProcInfoSource as i32,
+                DataSourceType::ProcAcctSource as i32,
+                99,
+            ]
+        );
+        assert!(requested_sources(&monitor::SessionInfo::default()).is_empty());
     }
 }

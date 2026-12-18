@@ -405,7 +405,7 @@ pub fn strip(ui: &mut Ui, s: &mut Saved, interval: u64) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::proto::monitor;
+    use crate::proto::{monitor, types};
     use crate::sample::Times;
 
     /// A sample at SystemTime `t` seconds.
@@ -417,11 +417,11 @@ mod tests {
     fn session() -> Vec<Arc<Sample>> {
         let mut v: Vec<_> = (0..=100)
             .map(|t| {
-                let cpu = monitor::CpuStat { name: "cpu".into(), all: t as u32, usr: 0, sys: 0, iow: 0 };
-                at(t, Payload::SysProcStat(monitor::SysProcStat { cpu: Some(cpu), core: Vec::new() }))
+                let cpu = types::CpuStat { name: "cpu".into(), all: t as u32, usr: 0, sys: 0, iow: 0 };
+                at(t, Payload::SysProcStat(types::SysProcStat { cpu: Some(cpu), core: Vec::new() }))
             })
             .collect();
-        v.insert(11, at(10, Payload::SysProcMemInfo(monitor::SysProcMemInfo::default())));
+        v.insert(11, at(10, Payload::SysProcMemInfo(types::SysProcMemInfo::default())));
         v
     }
 
@@ -467,9 +467,9 @@ mod tests {
             rec.begin_session(monitor::SessionInfo { hash: "churn".into(), ..Default::default() }, Default::default(), 0);
             for (i, list) in lists.iter().enumerate() {
                 let t = 100 + 2 * i as u64;
-                let entry = list.iter().map(|&pid| monitor::ProcInfoEntry { pid, comm: "sh".into(), ..Default::default() }).collect();
-                rec.sample(at(t, Payload::ProcInfo(monitor::ProcInfo { entry })));
-                rec.sample(at(t, Payload::SysProcStat(monitor::SysProcStat::default())));
+                let entry = list.iter().map(|&pid| types::ProcInfoEntry { pid, comm: "sh".into(), ..Default::default() }).collect();
+                rec.sample(at(t, Payload::ProcInfo(types::ProcInfo { entry })));
+                rec.sample(at(t, Payload::SysProcStat(types::SysProcStat::default())));
             }
             rec.end_session(200);
         }
