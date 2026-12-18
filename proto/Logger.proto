@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: MIT
-// Vendored from LibTaskMonitor 1.4.1 (https://github.com/TaskMonitorOrg/libtaskmonitor).
+// Vendored from LibTaskMonitor 1.5.0 (https://github.com/TaskMonitorOrg/libtaskmonitor).
 
 syntax = "proto3";
+
+import "Types.proto";
 
 import "google/protobuf/any.proto";
 
@@ -18,31 +20,8 @@ message Status {
     string reason = 3;
 }
 
-message LogEntry {
-    enum Priority {
-        fatal = 0;
-        error = 1;
-        warn = 2;
-        notice = 3;
-        info = 4;
-        debug = 5;
-        verbose = 6;
-    }
-    string app_name = 1;
-    uint32 pid = 2;
-    uint32 cpid = 3;
-    uint64 cid = 4;
-    Priority prio = 5;
-    string message = 6;
-
-    uint64 system_time_sec = 7;
-    uint32 system_time_usec = 8;
-    uint64 monotonic_time_sec = 9;
-    uint32 monotonic_time_usec = 10;
-}
-
-message LogPackage {
-    repeated LogEntry entry = 1;
+message Data {
+    tkm.msg.types.LogPackage pkg = 1;
 }
 
 message Message {

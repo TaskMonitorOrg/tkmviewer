@@ -10,9 +10,9 @@ PostgreSQL database with the tables TkmCollector writes.
 ## Interface version
 
 TkmViewer uses
-[LibTaskMonitor v1.4.1](https://github.com/TaskMonitorOrg/libtaskmonitor/tree/v1.4.1)
+[LibTaskMonitor v1.5.0](https://github.com/TaskMonitorOrg/libtaskmonitor/tree/v1.5.0)
 as its interface. The `Envelope`,
-`Collector`, `Monitor` and `Logger` schemas in `proto/` are vendored unchanged
+`Collector`, `Monitor`, `Logger` and `Types` schemas in `proto/` are vendored unchanged
 from that release, and the About dialog and the session info compare a
 device's `libtkm_version` against it.
 
@@ -47,17 +47,32 @@ the monotonic time of log entries from an older device does not decode.
 TkmViewer stores them in the `SystemTimeUsec` and `MonotonicTimeUsec` columns
 of `tkmLogs` and shows them in the Logs tab's Time column.
 
+LibTaskMonitor v1.5.0 moves the data types (`ProcInfo`, `SysProcStat`,
+`LogEntry`, `LogPackage`, ...) from the Monitor and Logger modules to the new
+Types module (`Types.proto`, package `tkm.msg.types`), and replaces the
+`Data.What` and `SessionInfo.DataSource` enums with the single
+`DataSourceType` enum. The fields of the types don't change, but the type
+names in the `Any` payloads do (`tkm.msg.types.SysProcStat` instead of
+`tkm.msg.monitor.SysProcStat`), and `LogPackage` data now carries the
+package directly, so data from an older device does not decode. The same
+release makes the collector choose the data it receives: `StartCollecting`
+carries a `collector::DataSources` message in its `data` field, and the
+device sends only the listed sources. TkmViewer requests every source of the three
+`SessionInfo` lanes; a v1.5.0 device closes the connection of a viewer that
+sends `StartCollecting` without them. Only the protocol changes: the SQLite
+and PostgreSQL schemas are the same as before.
+
 ## Features
 
 - **Live mode over TCP.** Speaks TaskMonitor's protobuf protocol directly
   (Descriptor, CreateSession, StartCollecting, KeepAlive, StopCollecting).
   Each connection is a new session; auto-reconnect starts a new one, as
   TkmReader does.
-- **Device-driven streaming.** The device pushes each lane's sources on the
-  lane's interval; lane intervals, the sources in each lane and the
-  keep-alive come from its `SessionInfo` reply (taskmonitor.conf on the
-  target). Nothing is polled or hard-coded; the silence timeout is derived
-  from the longest lane.
+- **Device-driven streaming.** TkmViewer requests every source the device
+  announces, and the device pushes each lane's sources on the lane's
+  interval; lane intervals, the sources in each lane and the keep-alive come
+  from its `SessionInfo` reply (taskmonitor.conf on the target). Nothing is
+  polled or hard-coded; the silence timeout is derived from the longest lane.
 - **Recording.** Samples are written in batches (about once a second, bound
   parameters, one transaction) to `tkmDevices`, `tkmSessions`, the 11 data
   tables and `tkmLogs`, with `CREATE TABLE` statements copied verbatim from
@@ -274,7 +289,7 @@ cargo run --release -- demo@127.0.0.1:3357
 ```
 
 `mock_device` answers the protocol with synthetic data, log entries of every
-level included, streamed once `StartCollecting` arrives. `headless_record`
+level included, streamed for the sources requested in `StartCollecting`. `headless_record`
 connects without the GUI, records for N seconds and prints a summary:
 
 ```bash
@@ -577,7 +592,7 @@ Actions secrets.
 
 | Module | Job |
 | --- | --- |
-| `proto` | prost types from the vendored LibTaskMonitor 1.4.1 `.proto` files |
+| `proto` | prost types from the vendored LibTaskMonitor 1.5.0 `.proto` files |
 | `wire` | frame codec (`varint32 N`, body, padding to `N + 8`) and `Any` packing |
 | `client` | TCP session state machine on its own thread |
 | `store` | recorder thread and reader for SQLite (TkmReader schema) and PostgreSQL (TkmCollector schema) |
@@ -639,9 +654,10 @@ it shares the crate name with the library; read them in the source.
 
 ## Status and limits
 
-- Tested against `mock_device` and against a small server built on the real
-  LibTaskMonitor `EnvelopeReader`/`EnvelopeWriter`; not yet against a running
-  TaskMonitor on a target.
+- Tested against `mock_device`, against a small server built on the real
+  LibTaskMonitor `EnvelopeReader`/`EnvelopeWriter`, and with
+  `headless_record` against TaskMonitor 1.9.2 (LibTaskMonitor 1.5.0) running
+  on a Linux host; not yet on an embedded target.
 - UDP push mode and the TkmCollector control protocol are not implemented.
 - `TKMVIEWER_SNAPSHOT_DIR=dir` makes the app visit every tab, save a PPM
   screenshot of each and quit (used for UI checks).

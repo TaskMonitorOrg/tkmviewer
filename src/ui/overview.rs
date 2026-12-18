@@ -144,7 +144,7 @@ fn mem_box(ui: &mut Ui, m: &Model, hm: &Model, win: PlotWindow, h: f32) {
 fn pressure_box(ui: &mut Ui, m: &Model, hm: &Model, win: PlotWindow, h: f32) {
     panel_h(ui, "Pressure (PSI avg10)", h, |ui| {
         if let Some(p) = &m.psi {
-            let v = |d: &Option<crate::proto::monitor::PsiData>| d.as_ref().map(|d| d.avg10 as f64).unwrap_or(0.0);
+            let v = |d: &Option<crate::proto::types::PsiData>| d.as_ref().map(|d| d.avg10 as f64).unwrap_or(0.0);
             w::meter(ui, "cpu", v(&p.cpu_some), &format!("{:.2}%", v(&p.cpu_some)));
             w::meter(ui, "mem", v(&p.mem_some), &format!("{:.2}% full {:.2}%", v(&p.mem_some), v(&p.mem_full)));
             w::meter(ui, "io", v(&p.io_some), &format!("{:.2}% full {:.2}%", v(&p.io_some), v(&p.io_full)));

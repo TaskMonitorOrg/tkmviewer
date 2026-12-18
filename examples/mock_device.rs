@@ -9,7 +9,8 @@
 //! Speaks the same TCP protocol as TaskMonitor's TCPServer/TCPCollector:
 //! reads the Descriptor, answers CreateSession with a SessionInfo carrying the
 //! lane intervals given on the command line and, once the client sends
-//! StartCollecting, streams synthetic Data for each lane on its timer
+//! StartCollecting with the DataSources it wants (LibTaskMonitor v1.5.0),
+//! streams synthetic Data of these sources for each lane on its timer
 //! (LibTaskMonitor v1.4.0), log packages included. Drops a client that stays
 //! silent past the keep-alive.
 
@@ -21,8 +22,8 @@ use tkmviewer::hash::jnk_hsh;
 use tkmviewer::proto::{
     Envelope, Recipient, collector,
     collector::request::Type as Req,
-    logger::{self, log_entry::Priority},
-    monitor::{self, data::What, session_info::DataSource},
+    monitor,
+    types::{self, DataSourceType, log_entry::Priority},
 };
 use tkmviewer::wire::{FrameDecoder, encode_frame, pack, to_collector, unpack};
 
@@ -210,12 +211,12 @@ impl Sim {
     ///
     /// # Returns
     ///
-    /// Zero or more `(What, packed payload)` pairs, each sent as one
+    /// Zero or more `(DataSourceType, packed payload)` pairs, each sent as one
     /// `monitor::Data` message. A log package is only sent when there are
     /// entries, as TaskMonitor does.
-    fn payload(&mut self, src: DataSource) -> Vec<(What, prost_types::Any)> {
+    fn payload(&mut self, src: DataSourceType) -> Vec<(DataSourceType, prost_types::Any)> {
         match src {
-            DataSource::LogPackage => {
+            DataSourceType::LogPackageSource => {
                 let n = self.rng.range(0, 4) as usize;
                 if n == 0 {
                     return Vec::new();
@@ -237,7 +238,7 @@ impl Sim {
                             _ => Priority::Verbose,
                         };
                         let message = LOG_MESSAGES[self.rng.next() as usize % LOG_MESSAGES.len()].replace("{n}", &self.rng.range(1, 9999).to_string());
-                        logger::LogEntry {
+                        types::LogEntry {
                             app_name: comm,
                             pid,
                             // Root context: same pid; containers: their own numbering.
@@ -252,9 +253,9 @@ impl Sim {
                         }
                     })
                     .collect();
-                vec![(What::LogPackage, pack(&monitor::LogPackage { pkg: Some(logger::LogPackage { entry }) }))]
+                vec![(DataSourceType::LogPackageSource, pack(&types::LogPackage { entry }))]
             }
-            DataSource::SysProcStat => {
+            DataSourceType::SysProcStatSource => {
                 let mut core = Vec::new();
                 let mut tot = (0u32, 0u32, 0u32);
                 for c in 0..self.cores {
@@ -262,24 +263,24 @@ impl Sim {
                     let sys = self.rng.range(1, 20) as u32;
                     let iow = self.rng.range(0, 6) as u32;
                     tot = (tot.0 + usr, tot.1 + sys, tot.2 + iow);
-                    core.push(monitor::CpuStat { name: format!("cpu{c}"), all: usr + sys + iow, usr, sys, iow });
+                    core.push(types::CpuStat { name: format!("cpu{c}"), all: usr + sys + iow, usr, sys, iow });
                 }
                 let n = self.cores as u32;
-                let cpu = monitor::CpuStat {
+                let cpu = types::CpuStat {
                     name: "cpu".into(),
                     all: (tot.0 + tot.1 + tot.2) / n,
                     usr: tot.0 / n,
                     sys: tot.1 / n,
                     iow: tot.2 / n,
                 };
-                vec![(What::SysProcStat, pack(&monitor::SysProcStat { cpu: Some(cpu), core }))]
+                vec![(DataSourceType::SysProcStatSource, pack(&types::SysProcStat { cpu: Some(cpu), core }))]
             }
-            DataSource::SysProcMemInfo => {
+            DataSourceType::SysProcMemInfoSource => {
                 let total = 2_048_000u64;
                 let avail = self.mem_avail as u64;
                 vec![(
-                    What::SysProcMemInfo,
-                    pack(&monitor::SysProcMemInfo {
+                    DataSourceType::SysProcMemInfoSource,
+                    pack(&types::SysProcMemInfo {
                         mem_total: total,
                         mem_free: avail / 3,
                         mem_available: avail,
@@ -301,9 +302,9 @@ impl Sim {
                     }),
                 )]
             }
-            DataSource::SysProcPressure => {
+            DataSourceType::SysProcPressureSource => {
                 let psi = |k: usize, scale: f64, r: &mut Rng| {
-                    Some(monitor::PsiData {
+                    Some(types::PsiData {
                         avg10: (r.f() * scale) as f32,
                         avg60: (r.f() * scale * 0.7) as f32,
                         avg300: (r.f() * scale * 0.4) as f32,
@@ -311,7 +312,7 @@ impl Sim {
                     })
                 };
                 let rng = &mut self.rng;
-                let p = monitor::SysProcPressure {
+                let p = types::SysProcPressure {
                     cpu_some: psi(0, 25.0, rng),
                     cpu_full: psi(1, 0.0, rng),
                     mem_some: psi(2, 6.0, rng),
@@ -319,13 +320,13 @@ impl Sim {
                     io_some: psi(4, 12.0, rng),
                     io_full: psi(5, 5.0, rng),
                 };
-                vec![(What::SysProcPressure, pack(&p))]
+                vec![(DataSourceType::SysProcPressureSource, pack(&p))]
             }
-            DataSource::ProcInfo => {
+            DataSourceType::ProcInfoSource => {
                 let entry = self
                     .procs
                     .iter()
-                    .map(|p| monitor::ProcInfoEntry {
+                    .map(|p| types::ProcInfoEntry {
                         comm: p.comm.clone(),
                         pid: p.pid,
                         ppid: p.ppid,
@@ -339,16 +340,16 @@ impl Sim {
                         fd_count: p.fds,
                     })
                     .collect();
-                vec![(What::ProcInfo, pack(&monitor::ProcInfo { entry }))]
+                vec![(DataSourceType::ProcInfoSource, pack(&types::ProcInfo { entry }))]
             }
-            DataSource::ContextInfo => {
+            DataSourceType::ContextInfoSource => {
                 let entry = CONTEXTS
                     .iter()
                     .enumerate()
                     .map(|(i, (name, id))| {
                         let ps = self.procs.iter().filter(|p| p.ctx == i);
                         let (cpu, time, rss, fds) = ps.fold((0.0, 0, 0, 0), |a, p| (a.0 + p.cpu, a.1 + p.cpu_time, a.2 + p.rss, a.3 + p.fds));
-                        monitor::ContextInfoEntry {
+                        types::ContextInfoEntry {
                             ctx_id: *id,
                             ctx_name: name.to_string(),
                             total_cpu_time: time,
@@ -359,11 +360,11 @@ impl Sim {
                         }
                     })
                     .collect();
-                vec![(What::ContextInfo, pack(&monitor::ContextInfo { entry }))]
+                vec![(DataSourceType::ContextInfoSource, pack(&types::ContextInfo { entry }))]
             }
-            DataSource::ProcEvent => vec![(
-                What::ProcEvent,
-                pack(&monitor::ProcEvent {
+            DataSourceType::ProcEventSource => vec![(
+                DataSourceType::ProcEventSource,
+                pack(&types::ProcEvent {
                     fork_count: self.rng.range(0, 30) as u32,
                     exec_count: self.rng.range(0, 20) as u32,
                     exit_count: self.rng.range(0, 25) as u32,
@@ -371,11 +372,11 @@ impl Sim {
                     gid_count: self.rng.range(0, 1) as u32,
                 }),
             )],
-            DataSource::SysProcDiskStats => {
+            DataSourceType::SysProcDiskStatsSource => {
                 let disk = [("mmcblk0", 179, 0), ("sda", 8, 0)]
                     .iter()
                     .zip(self.disk.iter())
-                    .map(|((name, maj, min), d)| monitor::DiskStatEntry {
+                    .map(|((name, maj, min), d)| types::DiskStatEntry {
                         node_major: *maj,
                         node_minor: *min,
                         name: name.to_string(),
@@ -390,14 +391,14 @@ impl Sim {
                         io_weighted_ms: d.2 * 2,
                     })
                     .collect();
-                vec![(What::SysProcDiskStats, pack(&monitor::SysProcDiskStats { disk }))]
+                vec![(DataSourceType::SysProcDiskStatsSource, pack(&types::SysProcDiskStats { disk }))]
             }
-            DataSource::SysProcBuddyInfo => vec![(
-                What::SysProcBuddyInfo,
-                pack(&monitor::SysProcBuddyInfo {
+            DataSourceType::SysProcBuddyInfoSource => vec![(
+                DataSourceType::SysProcBuddyInfoSource,
+                pack(&types::SysProcBuddyInfo {
                     node: vec![
-                        monitor::BuddyInfo { name: "Node 0".into(), zone: "DMA".into(), data: "12 8 5 3 2 1 1 0 1 1 2".into() },
-                        monitor::BuddyInfo {
+                        types::BuddyInfo { name: "Node 0".into(), zone: "DMA".into(), data: "12 8 5 3 2 1 1 0 1 1 2".into() },
+                        types::BuddyInfo {
                             name: "Node 0".into(),
                             zone: "Normal".into(),
                             data: format!("{} 420 210 90 40 12 6 3 1 0 0", self.rng.range(800, 1200)),
@@ -405,10 +406,10 @@ impl Sim {
                     ],
                 }),
             )],
-            DataSource::SysProcWireless => vec![(
-                What::SysProcWireless,
-                pack(&monitor::SysProcWireless {
-                    ifw: vec![monitor::WlanInterface {
+            DataSourceType::SysProcWirelessSource => vec![(
+                DataSourceType::SysProcWirelessSource,
+                pack(&types::SysProcWireless {
+                    ifw: vec![types::WlanInterface {
                         name: "wlan0".into(),
                         status: "0000".into(),
                         quality_link: self.rng.range(45, 70) as i32,
@@ -419,11 +420,11 @@ impl Sim {
                     }],
                 }),
             )],
-            DataSource::SysProcVmStat => {
+            DataSourceType::SysProcVmStatSource => {
                 let v = self.vm;
                 vec![(
-                    What::SysProcVmStat,
-                    pack(&monitor::SysProcVmStat {
+                    DataSourceType::SysProcVmStatSource,
+                    pack(&types::SysProcVmStat {
                         pgpgin: v[0] * 40,
                         pgpgout: v[1] * 30,
                         pswpin: v[2] / 10,
@@ -438,13 +439,13 @@ impl Sim {
                     }),
                 )]
             }
-            DataSource::ProcAcct => self
+            DataSourceType::ProcAcctSource => self
                 .procs
                 .iter()
                 .map(|p| {
                     (
-                        What::ProcAcct,
-                        pack(&monitor::ProcAcct {
+                        DataSourceType::ProcAcctSource,
+                        pack(&types::ProcAcct {
                             ac_comm: p.comm.clone(),
                             ac_uid: if p.ctx == 0 { 0 } else { 1000 },
                             ac_gid: if p.ctx == 0 { 0 } else { 1000 },
@@ -452,10 +453,10 @@ impl Sim {
                             ac_ppid: p.ppid,
                             ac_utime: p.cpu_time * 7_000,
                             ac_stime: p.cpu_time * 3_000,
-                            cpu: Some(monitor::ProcAcctCpu { cpu_count: p.cpu_time, cpu_delay_total: p.cpu_time * 1_200, cpu_delay_average: 1_200, ..Default::default() }),
-                            mem: Some(monitor::ProcAcctMem { coremem: p.rss, virtmem: p.rss * 4, hiwater_rss: p.rss * 11 / 10, hiwater_vm: p.rss * 5 }),
-                            ctx: Some(monitor::ProcAcctCtx { nvcsw: p.cpu_time * 3, nivcsw: p.cpu_time / 2 }),
-                            io: Some(monitor::ProcAcctIo {
+                            cpu: Some(types::ProcAcctCpu { cpu_count: p.cpu_time, cpu_delay_total: p.cpu_time * 1_200, cpu_delay_average: 1_200, ..Default::default() }),
+                            mem: Some(types::ProcAcctMem { coremem: p.rss, virtmem: p.rss * 4, hiwater_rss: p.rss * 11 / 10, hiwater_vm: p.rss * 5 }),
+                            ctx: Some(types::ProcAcctCtx { nvcsw: p.cpu_time * 3, nivcsw: p.cpu_time / 2 }),
+                            io: Some(types::ProcAcctIo {
                                 read_bytes: p.io_r * 4096,
                                 write_bytes: p.io_w * 4096,
                                 read_char: p.io_r * 5000,
@@ -498,7 +499,10 @@ fn monitor_msg(t: monitor::message::Type, payload: prost_types::Any) -> Envelope
 /// Expects a `Descriptor` first, answers `CreateSession` with a
 /// `SessionInfo`, ignores `GetStartupData` and `KeepAlive`, and between
 /// `StartCollecting` and `StopCollecting` sends [`Sim::payload`] for every
-/// source of each lane when its interval elapses.
+/// requested source of each lane when its interval elapses. As TaskMonitor,
+/// it closes the connection when `StartCollecting` carries no
+/// `DataSources` or no valid source, ignores the sources it doesn't
+/// announce, and lets a new `StartCollecting` replace the requested sources.
 ///
 /// # Arguments
 ///
@@ -521,6 +525,8 @@ fn serve(mut s: TcpStream, lanes: [u64; 3], keep_alive_us: u64) -> std::io::Resu
     let sources = lane_sources();
     // Next update per lane while collecting.
     let mut collecting: Option<[Instant; 3]> = None;
+    // Sources the client asked for in StartCollecting.
+    let mut requested: Vec<DataSourceType> = Vec::new();
     loop {
         match s.read(&mut buf) {
             Ok(0) => return Ok(()),
@@ -544,7 +550,7 @@ fn serve(mut s: TcpStream, lanes: [u64; 3], keep_alive_us: u64) -> std::io::Resu
                 }
                 *due = now_i + Duration::from_micros(lanes[k]);
                 let (sys, mono) = (now(), sim.mono());
-                for src in &sources[k] {
+                for src in sources[k].iter().filter(|s| requested.contains(s)) {
                     for (what, payload) in sim.payload(*src) {
                         let data = monitor::Data {
                             what: what as i32,
@@ -595,7 +601,24 @@ fn serve(mut s: TcpStream, lanes: [u64; 3], keep_alive_us: u64) -> std::io::Resu
                     send(&mut s, &monitor_msg(monitor::message::Type::SetSession, pack(&info)))?;
                 }
                 Req::StartCollecting => {
-                    println!("start collecting");
+                    let Some(wanted) = req.data.as_ref().and_then(|d| unpack::<collector::DataSources>(d).ok()) else {
+                        println!("StartCollecting without DataSources, closing");
+                        return Ok(());
+                    };
+                    let valid: Vec<DataSourceType> = wanted.sources.iter().filter_map(|v| DataSourceType::try_from(*v).ok()).collect();
+                    if valid.is_empty() {
+                        println!("StartCollecting with no valid source, closing");
+                        return Ok(());
+                    }
+                    requested.clear();
+                    for t in valid {
+                        if !sources.iter().any(|l| l.contains(&t)) {
+                            println!("source {} not available, ignored", t.as_str_name());
+                        } else if !requested.contains(&t) {
+                            requested.push(t);
+                        }
+                    }
+                    println!("start collecting {:?}", requested.iter().map(|t| t.as_str_name()).collect::<Vec<_>>());
                     let now_i = Instant::now();
                     collecting.get_or_insert([now_i; 3]);
                 }
@@ -610,17 +633,17 @@ fn serve(mut s: TcpStream, lanes: [u64; 3], keep_alive_us: u64) -> std::io::Resu
 }
 
 /// Data sources of the fast, pace and slow lanes.
-fn lane_sources() -> [Vec<DataSource>; 3] {
+fn lane_sources() -> [Vec<DataSourceType>; 3] {
     [
-        vec![DataSource::SysProcStat, DataSource::SysProcMemInfo, DataSource::LogPackage],
+        vec![DataSourceType::SysProcStatSource, DataSourceType::SysProcMemInfoSource, DataSourceType::LogPackageSource],
         vec![
-            DataSource::ProcInfo,
-            DataSource::ContextInfo,
-            DataSource::ProcEvent,
-            DataSource::SysProcPressure,
-            DataSource::SysProcDiskStats,
+            DataSourceType::ProcInfoSource,
+            DataSourceType::ContextInfoSource,
+            DataSourceType::ProcEventSource,
+            DataSourceType::SysProcPressureSource,
+            DataSourceType::SysProcDiskStatsSource,
         ],
-        vec![DataSource::ProcAcct, DataSource::SysProcBuddyInfo, DataSource::SysProcWireless, DataSource::SysProcVmStat],
+        vec![DataSourceType::ProcAcctSource, DataSourceType::SysProcBuddyInfoSource, DataSourceType::SysProcWirelessSource, DataSourceType::SysProcVmStatSource],
     ]
 }
 

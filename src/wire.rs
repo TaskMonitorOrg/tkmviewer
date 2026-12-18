@@ -21,7 +21,7 @@
 use prost::Message;
 use prost_types::Any;
 
-use crate::proto::{Envelope, Recipient, collector, logger, monitor};
+use crate::proto::{Envelope, Recipient, collector, monitor, types};
 
 /// Bytes reserved for the frame header (`sizeof(uint64_t)` in C++).
 pub const HEADER_RESERVED: usize = 8;
@@ -76,7 +76,8 @@ impl From<prost::DecodeError> for WireError {
 /// from this trait; the `type_names!` macro below implements it for every
 /// message the viewer or the mock device exchanges.
 pub trait TypeName {
-    /// Name as in the .proto file, e.g. `"tkm.msg.monitor.Data"`.
+    /// Name as in the .proto file, e.g. `"tkm.msg.monitor.Data"` or
+    /// `"tkm.msg.types.SysProcStat"`.
     const NAME: &'static str;
 }
 
@@ -89,25 +90,25 @@ type_names! {
     collector::Descriptor => "tkm.msg.collector.Descriptor",
     collector::Request => "tkm.msg.collector.Request",
     collector::Message => "tkm.msg.collector.Message",
+    collector::Status => "tkm.msg.collector.Status",
+    collector::DataSources => "tkm.msg.collector.DataSources",
     monitor::Message => "tkm.msg.monitor.Message",
     monitor::SessionInfo => "tkm.msg.monitor.SessionInfo",
     monitor::Status => "tkm.msg.monitor.Status",
     monitor::Data => "tkm.msg.monitor.Data",
-    monitor::ProcAcct => "tkm.msg.monitor.ProcAcct",
-    monitor::ProcInfo => "tkm.msg.monitor.ProcInfo",
-    monitor::ProcEvent => "tkm.msg.monitor.ProcEvent",
-    monitor::ContextInfo => "tkm.msg.monitor.ContextInfo",
-    monitor::SysProcStat => "tkm.msg.monitor.SysProcStat",
-    monitor::SysProcPressure => "tkm.msg.monitor.SysProcPressure",
-    monitor::SysProcMemInfo => "tkm.msg.monitor.SysProcMemInfo",
-    monitor::SysProcDiskStats => "tkm.msg.monitor.SysProcDiskStats",
-    monitor::SysProcBuddyInfo => "tkm.msg.monitor.SysProcBuddyInfo",
-    monitor::SysProcWireless => "tkm.msg.monitor.SysProcWireless",
-    monitor::SysProcVmStat => "tkm.msg.monitor.SysProcVMStat",
-    monitor::LogPackage => "tkm.msg.monitor.LogPackage",
-    collector::Status => "tkm.msg.collector.Status",
-    logger::LogPackage => "tkm.msg.logger.LogPackage",
-    logger::LogEntry => "tkm.msg.logger.LogEntry",
+    types::ProcAcct => "tkm.msg.types.ProcAcct",
+    types::ProcInfo => "tkm.msg.types.ProcInfo",
+    types::ProcEvent => "tkm.msg.types.ProcEvent",
+    types::ContextInfo => "tkm.msg.types.ContextInfo",
+    types::SysProcStat => "tkm.msg.types.SysProcStat",
+    types::SysProcPressure => "tkm.msg.types.SysProcPressure",
+    types::SysProcMemInfo => "tkm.msg.types.SysProcMemInfo",
+    types::SysProcDiskStats => "tkm.msg.types.SysProcDiskStats",
+    types::SysProcBuddyInfo => "tkm.msg.types.SysProcBuddyInfo",
+    types::SysProcWireless => "tkm.msg.types.SysProcWireless",
+    types::SysProcVmStat => "tkm.msg.types.SysProcVMStat",
+    types::LogPackage => "tkm.msg.types.LogPackage",
+    types::LogEntry => "tkm.msg.types.LogEntry",
 }
 
 /// Packs a message into an `Any`.
@@ -325,9 +326,9 @@ mod tests {
 
     #[test]
     fn large_frame_uses_multibyte_varint() {
-        let info = monitor::ProcInfo {
+        let info = types::ProcInfo {
             entry: (0..2000)
-                .map(|i| monitor::ProcInfoEntry {
+                .map(|i| types::ProcInfoEntry {
                     comm: format!("proc{i}"),
                     pid: i,
                     ..Default::default()
@@ -339,7 +340,7 @@ mod tests {
         let mut d = FrameDecoder::new();
         d.push(&f);
         let got = d.next_envelope().unwrap().unwrap();
-        let back: monitor::ProcInfo = unpack(got.mesg.as_ref().unwrap()).unwrap();
+        let back: types::ProcInfo = unpack(got.mesg.as_ref().unwrap()).unwrap();
         assert_eq!(back.entry.len(), 2000);
     }
 
